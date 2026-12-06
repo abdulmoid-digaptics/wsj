@@ -16,6 +16,7 @@ import {ApiBearerAuth, ApiTags} from '@nestjs/swagger';
 import {Prisma} from '@prisma/client';
 import {Throttle} from '@nestjs/throttler';
 import {AuthGuard, Db, Roles} from './core';
+import {emitCrmWebhook, splitName} from './crm-webhooks';
 import {MailService, OutboxService} from './mail';
 import {PaymentClient} from './payments';
 import {frontendOrigins} from './origins';
@@ -606,6 +607,8 @@ export class PublicMarketingController {
       const customer = await this.db.customer.findFirst({where: {emailKey: s!.emailKey, mergedIntoId: null}, select: {id: true}});
       await this.db.subscriber.update({where: {id: s!.id}, data: {status: 'SUBSCRIBED', confirmedAt: new Date(), consentAt: new Date(), unsubscribedAt: null, consentSource: (s!.consentSource || 'signup form') + ' (confirmed)', ...(customer ? {customerId: customer.id} : {})}});
       if (customer) await this.db.customer.update({where: {id: customer.id}, data: {marketingOptIn: true, marketingConsentAt: new Date()}}).catch(() => undefined);
+      const sub = s!;
+      await emitCrmWebhook(this.db, 'newsletter.subscribed', 'subscriber:' + sub.id + ':' + (sub.unsubscribedAt ? sub.unsubscribedAt.getTime() : 'first'), () => ({customer_id: customer?.id ?? '', email: sub.email, full_name: sub.name, ...splitName(sub.name), phone: '', company: '', account_status: '', marketing_opt_in: true, subscriber_id: sub.id, signup_source: sub.source, confirmed_at: new Date().toISOString()}));
     }
     return {status: 'subscribed', email: s!.email.replace(/^(.).*(@.*)$/, '$1•••$2')};
   }

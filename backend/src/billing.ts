@@ -24,6 +24,7 @@ import {frontendOrigins} from './origins';
 import {clearCatalogCache} from './catalog-cache';
 import {OutboxService, enqueueFinanceNotification, issueToken, tokenLink} from './mail';
 import {AccountLifecycle} from './account-cards';
+import {emitCrmWebhook, orderPayload, subscriptionPayload, customerPayload, dollars} from './crm-webhooks';
 import {InventoryError, ResourceInventory} from './resource-inventory';
 import {holdReservationsForCheckout} from './reservation-coordinator';
 import type {ReservationPolicyScope} from './reservation-policy-admin';
@@ -539,6 +540,7 @@ export class BillingService {
     await this.financeNotification({event: 'order_created', orderId: order.id, amount: order.dueNowAmount, currency: order.currency, status: 'pending_unpaid'}, 'finance:order:' + order.id + ':created').catch(() => console.error('[finance] order notification could not be queued'));
     await this.record({orderId: order.id, customerId: customer.id, actorType: 'CUSTOMER', actorLabel: customer.email, action: 'CHECKOUT_CREATED', toState: 'PENDING', data: {dueNow: order.dueNowAmount, recurring: order.recurringAmount, mode: order.mode, identity}});
     const receiptProof = this.receiptProof(order.id);
+    if (outcome !== 'FREE') await emitCrmWebhook(this.db, 'checkout.started', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, checkout_status: manual ? 'pending_manual_payment' : 'pending_payment'};});
 
     /* Manual payment never activates access; it stays an unpaid order for staff and provisions no account. */
     if (manual) {
@@ -551,6 +553,7 @@ export class BillingService {
       await this.record({orderId: order.id, customerId: customer.id, actorType: 'SYSTEM', action: 'ORDER_PAID', fromState: 'PENDING', toState: 'PAID', data: {reason: 'zero total from server pricing'}});
       await this.financeNotification({event: 'order_paid', orderId: order.id, amount: paid.dueNowAmount, currency: paid.currency, status: 'paid'}, 'finance:order:' + order.id + ':paid').catch(() => console.error('[finance] paid order notification could not be queued'));
       await this.lifecycle?.onOrderPaid(order.id).catch(() => undefined);
+      await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, stripe_reference: ''};});
       await bestEffortNotification(this.notifications?.paidBookingConfirmed(paid, 'none'));
       return {orderId: paid.id, status: 'paid' as const, checkoutUrl: null, receiptProof, summary: this.orderSummary(paid)};
     }
@@ -1340,6 +1343,7 @@ export class BillingWebhookService {
        replayed or duplicated event provisions nothing twice. A failure here must not
        fail the payment record, so setup stays a separate recoverable state. */
     await this.lifecycle?.onOrderPaid(order.id).catch(() => console.error('[billing] account provisioning deferred for order ' + order.id));
+    await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, stripe_reference: session.id};});
   }
 
   private async onCheckoutExpired(session: Stripe.Checkout.Session) {
@@ -1354,6 +1358,7 @@ export class BillingWebhookService {
     } else if (order.status !== 'EXPIRED') return;
     /* Replays retry an interrupted release; the order lock stops it if payment won meanwhile. */
     await this.billing.releaseOrderReservations(order, ['EXPIRED']);
+    await emitCrmWebhook(this.db, 'checkout.abandoned', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, checkout_status: 'expired'};});
   }
 
   private async onCheckoutFailed(session: Stripe.Checkout.Session) {
@@ -1372,6 +1377,7 @@ export class BillingWebhookService {
     await bestEffortNotification(this.notifications?.paymentFailed(order.customerId, intentId ? 'payment-intent-failed:' + intentId : 'checkout-payment-failed:' + order.id + ':' + session.id));
     // Replays retry an enqueue after a temporary outbox error.
     await this.billing.financeNotification({event: 'order_payment_failed', orderId: order.id, amount: order.dueNowAmount, currency: order.currency, stripeRef: session.id, status: 'payment_failed'}, 'finance:order:' + order.id + ':payment_failed:' + session.id);
+    await emitCrmWebhook(this.db, 'payment.failed', 'checkout:' + order.id + ':' + session.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, failure_source: 'checkout', invoice_id: '', amount_due: dollars(order.dueNowAmount), plan_name: '', grace_ends_at: ''};});
   }
 
   private async onSubscriptionEvent(sub: Stripe.Subscription) {
@@ -1379,6 +1385,7 @@ export class BillingWebhookService {
     if (saved && (sub.status === 'canceled' || sub.cancel_at_period_end)) {
       const status = sub.status === 'canceled' ? 'cancelled' : 'cancellation_scheduled';
       await this.billing.financeNotification({event:'subscription_cancellation',subscriptionId:saved.id,stripeRef:sub.id,status},cancellationFinanceKey(sub,status));
+      await emitCrmWebhook(this.db, 'subscription.cancelled', cancellationFinanceKey(sub, status), async () => {const p = await subscriptionPayload(this.db, saved.id); return p && {...p, cancellation_status: status};});
     }
   }
 
@@ -1400,6 +1407,7 @@ export class BillingWebhookService {
     const confirmed = refund.status === 'succeeded';
     const kind = order ? 'order' : 'booking';
     const reference = order ? {orderId: order.id} : {bookingId: booking!.id};
+    if (confirmed && order) await emitCrmWebhook(this.db, 'refund.issued', 'refund:' + refund.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, refund_id: refund.id, refund_amount: dollars(refund.amount), refund_currency: (refund.currency || p.currency || 'usd').toString().toUpperCase(), refund_status: refund.status || ''};});
     await this.billing.financeNotification({event: confirmed ? kind + '_refunded' : 'refund_uncertain', ...reference, ...(typeof refund.amount === 'number' ? {amount: refund.amount} : {}), ...(refund.currency ? {currency: refund.currency} : {}), stripeRef: refund.id, status: refund.status || 'unknown'}, confirmed ? 'finance:' + kind + '-refunded:' + refund.id : 'finance:provider-refund:' + refund.id + ':' + (refund.status || 'unknown'));
   }
 
@@ -1420,6 +1428,8 @@ export class BillingWebhookService {
     /* A proration invoice for a plan change is not a new period: the upgrade path grants only the difference. */
     if ((invoice as {billing_reason?: string | null}).billing_reason !== 'subscription_update') await this.billing.grantEntitlements(saved.id, String(invoice.id ?? saved.currentPeriodStart?.toISOString() ?? ''));
     await this.billing.record({subscriptionId: saved.id, customerId: saved.customerId, actorType: 'STRIPE', action: 'INVOICE_PAID', toState: fresh.status, stripeRef: invoice.id ?? null, data: {amountPaid: invoice.amount_paid, periodEnd: saved.currentPeriodEnd?.toISOString() ?? null}});
+    /* The first invoice is the purchase itself (payment.succeeded); only later periods are renewals. */
+    if (invoice.id && (invoice as {billing_reason?: string | null}).billing_reason === 'subscription_cycle') await emitCrmWebhook(this.db, 'subscription.renewed', 'invoice:' + invoice.id, async () => {const p = await subscriptionPayload(this.db, saved.id); return p && {...p, invoice_id: invoice.id!, amount_paid: dollars(invoice.amount_paid), invoice_url: invoice.hosted_invoice_url ?? ''};});
   }
 
   private async onInvoiceFailed(invoice: Stripe.Invoice) {
@@ -1427,6 +1437,10 @@ export class BillingWebhookService {
     const mirrored = await this.billing.upsertInvoice(invoice);
     if (invoice.id && (mirrored?.orderId || mirrored?.customerId || mirrored?.subscriptionId)) await this.billing.financeNotification({event: 'invoice_payment_failed', invoiceId: invoice.id, ...(subscriptionId ? {subscriptionId} : {}), ...(typeof invoice.amount_due === 'number' ? {amount: invoice.amount_due} : {}), ...(invoice.currency ? {currency: invoice.currency} : {}), stripeRef: invoice.id, status: 'payment_failed'}, 'finance:invoice:' + invoice.id + ':payment_failed');
     if (invoice.id && mirrored?.customerId && !subscriptionId) await bestEffortNotification(this.notifications?.paymentFailed(mirrored.customerId, 'invoice-payment-failed:' + invoice.id));
+    if (invoice.id && mirrored?.customerId) {
+      const localSub = subscriptionId ? await this.db.subscription.findUnique({where: {stripeSubscriptionId: subscriptionId}, select: {id: true}}) : null;
+      await emitCrmWebhook(this.db, 'payment.failed', 'invoice:' + invoice.id, async () => {const p = localSub ? await subscriptionPayload(this.db, localSub.id) : await customerPayload(this.db, mirrored.customerId); return p && {...p, failure_source: 'invoice', invoice_id: invoice.id!, amount_due: dollars(invoice.amount_due), invoice_url: invoice.hosted_invoice_url ?? ''};});
+    }
     if (!subscriptionId) return;
     const local = await this.db.subscription.findUnique({where: {stripeSubscriptionId: subscriptionId}});
     if (!local) return;

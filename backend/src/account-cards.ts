@@ -16,6 +16,7 @@ import {BadRequestException, ConflictException, Inject, Injectable, NotFoundExce
 import {randomUUID} from 'node:crypto';
 import Stripe from 'stripe';
 import {Db} from './core';
+import {customerPayload, emitCrmWebhook, splitName} from './crm-webhooks';
 import {PaymentClient} from './payments';
 import {OutboxService} from './mail';
 import {cardStatusFor, displayName, isCardExpired, isCardExpiringSoon, type CardStatus} from './account-core';
@@ -382,6 +383,7 @@ export class AccountLifecycle {
         },
       });
       if (moved.count === 1) await this.db.billingEvent.create({data: {customerId: customer.id, orderId: order.id, actorType: 'SYSTEM', action: 'ACCOUNT_PROVISIONED', fromState: 'GUEST', toState: 'PENDING_SETUP'}});
+      if (moved.count === 1) await emitCrmWebhook(this.db, 'account.created', 'customer:' + customer.id, async () => {const p = await customerPayload(this.db, customer.id); return p && {...p, full_name: contactName || p.full_name, ...splitName(contactName || String(p.full_name || '')), phone: p.phone || order.contactPhone || '', order_id: order.id, setup_email_sent: true};});
       /* The unique dedupe key means the welcome email exists once however often this runs. */
       await this.outbox.enqueue({customerId: customer.id, to: customer.email, template: 'account_setup', payload: {name: contactName}, dedupeKey: 'setup:' + customer.id});
     }

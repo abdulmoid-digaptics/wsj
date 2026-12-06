@@ -13,6 +13,7 @@ import {IsBoolean, IsIn, IsInt, IsISO8601, IsObject, IsOptional, IsString, Match
 import {Transform, Type} from 'class-transformer';
 import Stripe from 'stripe';
 import {AuthGuard, Db, Roles, parsePagination} from './core';
+import {customerPayload, emitCrmWebhook} from './crm-webhooks';
 import {ValidatedBody, ValidatedQuery} from './validation';
 import {PaymentClient} from './payments';
 import {UnpaidOrderCancellationService} from './guest-order-cancellation';
@@ -638,6 +639,7 @@ export class AccountService {
     /* Staff must actually see the request: email the team inbox. A mail failure never loses the saved request. */
     await this.billing.supportNotification({requestId: request.id, type: dto.type, subject: dto.subject, message: dto.message, reference: reference ?? null, customerName: customer?.name || principal.name || '', customerEmail: customer?.email || principal.email}, 'support-request:' + request.id).catch(() => console.error('[support] staff notification could not be queued'));
     if (dto.type === 'REFUND') await this.billing.financeNotification({event: 'refund_request', orderId: reference ?? undefined, status: 'review_requested'}, 'finance:refund-request:' + request.id).catch(() => console.error('[finance] refund request notification could not be queued'));
+    await emitCrmWebhook(this.db, 'support.requested', 'support:' + request.id, async () => {const p = await customerPayload(this.db, principal.id); return p && {...p, request_id: request.id, request_type: dto.type, subject: dto.subject, message: dto.message, reference: reference ?? ''};});
     return {id: request.id, status: request.status, createdAt: request.createdAt, message: dto.type === 'REFUND' ? 'Your refund request was sent to our team for review. Refunds are not automatic. We will reply by email.' : 'Your request was sent. Our team will reply by email.'};
   }
 
@@ -654,6 +656,7 @@ export class AccountService {
     const request = await this.db.supportRequest.create({data: {customerId: principal.id, type: 'CLOSURE', subject: 'Account closure request', message: dto.reason || 'Customer asked to close their account.'}});
     await this.db.billingEvent.create({data: {customerId: principal.id, actorType: 'CUSTOMER', actorId: principal.id, actorLabel: principal.email, action: 'CLOSURE_REQUESTED', data: {requestId: request.id, activeSubscriptions: active.length}}});
     await this.billing.supportNotification({requestId: request.id, type: 'CLOSURE', subject: request.subject, message: request.message, customerName: principal.name || '', customerEmail: principal.email}, 'support-request:' + request.id).catch(() => console.error('[support] staff notification could not be queued'));
+    await emitCrmWebhook(this.db, 'support.requested', 'support:' + request.id, async () => {const p = await customerPayload(this.db, principal.id); return p && {...p, request_id: request.id, request_type: 'CLOSURE', subject: request.subject, message: request.message, reference: ''};});
     return {
       requested: true,
       activeSubscriptions: active.map(sub => ({id: sub.id, planName: this.planName(sub), cancelAtPeriodEnd: sub.cancelAtPeriodEnd})),

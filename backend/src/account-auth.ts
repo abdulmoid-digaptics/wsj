@@ -21,6 +21,7 @@ import {IsBoolean, IsEmail, IsOptional, IsString, MaxLength, MinLength} from 'cl
 import {Transform} from 'class-transformer';
 import {compare, hash} from 'bcryptjs';
 import {Db} from './core';
+import {customerPayload, emitCrmWebhook} from './crm-webhooks';
 import {ValidatedBody} from './validation';
 import {frontendOrigins} from './origins';
 import {PaymentClient} from './payments';
@@ -212,6 +213,7 @@ export class CustomerAuthService {
     });
     await this.revokeSessions(customer.id);
     await this.startSession(customer.id, 'PASSWORD', req, res, now);
+    await emitCrmWebhook(this.db, 'account.activated', 'customer:' + customer.id, async () => {const p = await customerPayload(this.db, customer.id); return p && {...p, activated_at: now.toISOString()};});
     return this.sessionView({id: customer.id, email: customer.email, name: customer.name, sessionId: '', method: 'PASSWORD', reauthAt: now});
   }
 

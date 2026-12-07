@@ -66,11 +66,13 @@ export function cleanPayload(data: CrmPayload): Record<string, string | number |
   for (const [k, v] of Object.entries(data)) {
     if (v === null || v === undefined) out[k] = '';
     else if (Array.isArray(v)) out[k] = v.slice(0, 50).map(x => clip(x, 300));
-    else if (typeof v === 'string') out[k] = clip(v);
+    /* Whole email bodies must never be cut: a truncated email_html breaks the email and drops its links. */
+    else if (typeof v === 'string') out[k] = clip(v, LONG_FIELDS.has(k) ? 200000 : 2000);
     else out[k] = v;
   }
   return out;
 }
+const LONG_FIELDS = new Set(['email_html', 'email_text', 'message']);
 
 export function envelope(event: CrmEvent | CrmEmailEvent, eventId: string, data: CrmPayload, occurredAt = new Date()) {
   return {event, event_label: triggerInfo(event).label, event_id: eventId, occurred_at: occurredAt.toISOString(), source: 'workspacejunction.com', ...cleanPayload(data)};

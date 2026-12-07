@@ -103,3 +103,15 @@ test('new email texts render: inquiry acknowledgement keeps its wording, invoice
     assert.match(r.text, /https:\/\/invoice\.stripe\.com\/i\/x/); assert.match(r.subject, /WSJ-7/);
   }
 });
+
+test('the full email reaches GoHighLevel: long HTML is never truncated and keeps its links', async () => {
+  const db = fakeDb({account_setup: 'ghl'}); const f = stubFetch();
+  try {
+    await addHook(db, 'email.account_setup');
+    const long = {subject: 'Set up your Workspace Junction account', text: 'Hello Jane,\n\n' + 'Lorem ipsum dolor sit amet. '.repeat(150) + '\n\nhttps://workspacejunction.com/activate/#token=abc\n\nWorkspace Junction'};
+    await routeOutboxEmail(db, row('account_setup'), long);
+    const b = f.calls[0].body;
+    assert.ok(b.email_html.length > 5000); assert.match(b.email_html, /activate\/#token=abc/); assert.match(b.email_html, /<\/html>\s*$/i);
+    assert.equal(b.email_text, long.text);
+  } finally { f.restore(); }
+});

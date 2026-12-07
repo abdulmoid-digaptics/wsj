@@ -26,6 +26,8 @@ type Draft = {enabled: boolean; custom: Custom[]};
 const msg = (e: unknown) => e instanceof Error ? e.message : 'Something went wrong.';
 const when = (v: string | null | undefined) => v ? new Date(v).toLocaleString(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : 'never';
 const show = (v: unknown) => v === '' || v === null || v === undefined ? '—' : Array.isArray(v) ? v.join(', ') : String(v);
+/** Exact workflow names in the GoHighLevel "Webhooks From Website" folder. */
+const WORKFLOW: Record<string, string> = {'payment.succeeded': 'Payment Received', 'account.created': 'Account Created', 'account.activated': 'Account Activated', 'checkout.started': 'Checkout Started', 'checkout.abandoned': 'Checkout Abandoned', 'payment.failed': 'Payment Failed', 'subscription.renewed': 'Subscription Renewed', 'subscription.cancelled': 'Subscription Cancelled', 'refund.issued': 'Refund Issued', 'inquiry.submitted': 'Contact Form Inquiry', 'newsletter.subscribed': 'Newsletter Subscribed', 'support.requested': 'Support Request'};
 const STATUS: Record<string, {label: string; cls: string}> = {DELIVERED: {label: 'Delivered', cls: 'crm-ok'}, RETRYING: {label: 'Retrying', cls: 'crm-warn'}, PENDING: {label: 'Sending', cls: 'crm-warn'}, DEAD: {label: 'Failed', cls: 'crm-bad'}};
 
 export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () => void}) {
@@ -79,7 +81,7 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
   return <section className="sys-panel crm-panel" aria-labelledby="crm-title">
     <header className="sys-head">
       <div>
-        <h2 id="crm-title" className="crm-h2"><Webhook size={18}/>How it works</h2>
+        <div id="crm-title" className="crm-h2" role="heading" aria-level={2}><Webhook size={18}/>How it works</div>
         <p>When something happens on the website, the details are sent to its own GoHighLevel workflow in the <strong>Webhooks From Website</strong> folder. Each workflow creates or updates the contact. Events are sent once, in the background, and retried for 48 hours if GoHighLevel is down. Webhook URLs are changed in System settings → CRM webhooks.</p>
       </div>
       <button className="adm-button adm-secondary" onClick={() => void load()} disabled={loading}><RefreshCw size={16} className={loading ? 'adm-spin' : ''}/>Refresh</button>
@@ -107,7 +109,7 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
           <div className="crm-info">
             <div><span>When it is sent</span><p>{e.help}</p></div>
             <div><span>Webhook URL</span><p>{e.configured ? <code>{e.urlPreview}</code> : <em>Not set. Add it in System settings → CRM webhooks ({e.settingKey}).</em>}</p></div>
-            <div><span>GoHighLevel workflow</span><p>Website: {e.label}</p></div>
+            <div><span>GoHighLevel workflow</span><p>Website: {WORKFLOW[e.event] || e.label}</p></div>
             {e.config.updatedAt && <div><span>Last changed</span><p>{when(e.config.updatedAt)} by {e.config.updatedBy}</p></div>}
           </div>
 

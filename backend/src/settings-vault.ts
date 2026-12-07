@@ -14,7 +14,6 @@
  *   outside the process environment. Previews expose at most a known prefix and the last 4 chars.
  * - File written atomically (temp file + rename) with mode 0600.
  */
-import {CRM_EVENTS} from './crm-events';
 import {createCipheriv, createDecipheriv, createHmac, randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +33,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
   {id: 'storage', label: 'Media storage (Cloudflare R2)', description: 'Bucket used for uploaded images.'},
   {id: 'push', label: 'Browser push notifications', description: 'VAPID key pair used to send push notifications.'},
   {id: 'integrations', label: 'Integrations', description: 'Shared secrets for automation tools.'},
-  {id: 'crm', label: 'CRM webhooks (GoHighLevel)', description: 'One GoHighLevel Inbound Webhook URL per website event. Leave a field empty to stop sending that event. Each event is sent once, in the background, and retried for 48 hours if the CRM is down. Field details, delivery history, test sends, on/off switches and custom values are in Settings → CRM webhooks.'},
   {id: 'search', label: 'Search integrations', description: 'Read-only access for the SEO dashboard: Google Search Console and Analytics (service account), Bing Webmaster Tools and PageSpeed Insights.'},
   {id: 'site', label: 'Website addresses', description: 'Public origins used for links, CORS and emails. A wrong value can break checkout links; change with care.'},
   {id: 'workers', label: 'Background workers', description: 'Switch background jobs on or off.'},
@@ -80,7 +78,6 @@ export const SETTINGS: SettingDef[] = [
   {key: 'GA4_PROPERTY_ID', group: 'search', label: 'GA4 property ID', help: 'The numeric property ID from GA4 Admin → Property details.', kind: 'text', pattern: /^\d{6,12}$/, patternHint: 'must be the numeric property ID'},
   {key: 'BING_WEBMASTER_API_KEY', group: 'search', label: 'Bing Webmaster API key', help: 'Bing Webmaster Tools → Settings → API access.', kind: 'secret', pattern: /^[A-Za-z0-9]{20,64}$/, patternHint: 'must be letters and digits'},
   {key: 'PAGESPEED_API_KEY', group: 'search', label: 'PageSpeed Insights API key', help: 'Optional. A Google Cloud API key with the PageSpeed Insights API enabled.', kind: 'secret', pattern: /^[A-Za-z0-9_-]{30,60}$/, patternHint: 'must be a Google API key'},
-  ...Object.values(CRM_EVENTS).map(e => ({key: e.env, group: 'crm', label: e.label, help: e.help + ' Paste the Inbound Webhook URL from the matching workflow in the "Webhooks From Website" folder.', kind: 'secret' as const, pattern: /^https:\/\/[A-Za-z0-9.-]{3,253}(:\d{2,5})?\/[\x21-\x7e]{1,600}$/, patternHint: 'must be an https webhook URL'})),
   {key: 'CRM_WEBHOOK_WORKER', group: 'workers', label: 'CRM webhook retries', help: 'Retries CRM webhooks that failed to deliver.', kind: 'onoff'},
   {key: 'N8N_WEBHOOK_SECRET', group: 'integrations', label: 'n8n webhook secret', help: 'Shared secret n8n sends to /api/integrations/n8n/events. At least 24 characters.', kind: 'secret', pattern: /^[\x21-\x7e]{24,256}$/, patternHint: 'must be 24-256 visible characters'},
 

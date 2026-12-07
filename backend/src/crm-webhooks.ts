@@ -1,103 +1,55 @@
 /**
- * Outbound CRM webhooks (GoHighLevel "Inbound Webhook" workflow triggers).
+ * Outbound webhooks (GoHighLevel "Inbound Webhook" triggers or any https endpoint).
  *
- * One URL per event, set in System settings → CRM webhooks. An event with no URL is a no-op.
+ * Webhooks are managed in Admin → CRM webhooks and stored in `content` (kind `private-crm-webhook-endpoint`).
+ * Each webhook listens to one website event (or every event) and has its own URL, method, headers,
+ * field selection and renames, custom values and conditions. Any number of webhooks can listen to the
+ * same event. The 12 original GoHighLevel webhooks are seeded once from CRM_WEBHOOK_* in the server env.
  *
- * - Never blocks or fails the caller: emit only records the event and returns; delivery runs
- *   in the background and every error is swallowed and logged without the URL or body.
- * - Idempotent: each event has a stable dedupe key stored in `content` (kind+slug is unique), so
- *   Stripe retries, replays and double-clicks send at most one webhook per real event.
- * - Durable: undelivered rows are retried with backoff by the sweeper for 48 hours.
- * - Payloads are flat JSON so GoHighLevel can map each field. They carry the contact details the
- *   CRM needs (name, email, phone) and order facts, never card data, tokens or Stripe secrets.
+ * - Never blocks or fails the caller: emit records a delivery row and returns; delivery runs in the
+ *   background and is retried with backoff for 48 hours.
+ * - Idempotent per webhook and event (dedupe key), so Stripe retries never send twice.
+ * - Only public https destinations: private, loopback and link-local addresses are refused.
+ * - Payloads carry contact details and order facts, never card data or secrets.
  */
-import {BadRequestException, Body, Controller, Get, Inject, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit, Param, Post, Put, Req, UseGuards} from '@nestjs/common';
+import {BadRequestException, Body, Controller, Delete, Get, Inject, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit, Param, Post, Put, Req, UseGuards} from '@nestjs/common';
 import {Throttle} from '@nestjs/throttler';
 import {createHash, randomUUID} from 'node:crypto';
+import {lookup} from 'node:dns/promises';
+import {isIP} from 'node:net';
 import {AuthGuard, Db, Roles} from './core';
 import {logEvent} from './redact';
-import {CRM_FIELD_INFO, CRM_SITE_VALUES} from './crm-events';
-
-import {CRM_EVENTS, type CrmEvent} from './crm-events';
+import {CRM_EVENTS, CRM_FIELD_INFO, CRM_SITE_VALUES, type CrmEvent} from './crm-events';
 export {CRM_EVENTS, type CrmEvent};
 export type CrmPayload = Record<string, string | number | boolean | null | undefined | string[]>;
 
 const KIND = 'private-crm-webhook';
-const CONFIG_KIND = 'private-crm-webhook-config';
-const RESERVED = new Set(['event', 'event_label', 'event_id', 'occurred_at', 'source', 'test']);
+const ENDPOINT_KIND = 'private-crm-webhook-endpoint';
+const SEED_KIND = 'private-crm-webhook-seed';
+const LEGACY_CONFIG_KIND = 'private-crm-webhook-config';
 const RETENTION_MS = 30 * 86400000;
+const MAX_ATTEMPTS = 8;
+const RETRY_WINDOW_MS = 48 * 3600000;
+const KEEP = '__KEEP__';
+const inFlight = new Set<string>();
 
-/* ───────────── Per-event admin settings: on/off and custom values ───────────── */
+/** Exact workflow names in the GoHighLevel "Webhooks From Website" folder (seeded webhooks). */
+const GHL_WORKFLOW: Record<CrmEvent, string> = {'payment.succeeded': 'Payment Received', 'account.created': 'Account Created', 'account.activated': 'Account Activated', 'checkout.started': 'Checkout Started', 'checkout.abandoned': 'Checkout Abandoned', 'payment.failed': 'Payment Failed', 'subscription.renewed': 'Subscription Renewed', 'subscription.cancelled': 'Subscription Cancelled', 'refund.issued': 'Refund Issued', 'inquiry.submitted': 'Contact Form Inquiry', 'newsletter.subscribed': 'Newsletter Subscribed', 'support.requested': 'Support Request'};
+
+/* ───────────── Types ───────────── */
 
 /** A custom value: `field:<payload field>`, `site:<site value>` or `static` with fixed text. */
 export type CrmCustomValue = {key: string; source: string; value?: string};
-export type CrmEventConfig = {enabled: boolean; custom: CrmCustomValue[]; updatedAt?: string; updatedBy?: string};
-const DEFAULT_CONFIG: CrmEventConfig = {enabled: true, custom: []};
-let configCache: {at: number; map: Map<string, CrmEventConfig>} | null = null;
-
-export async function crmConfigs(db: Db): Promise<Map<string, CrmEventConfig>> {
-  if (configCache && Date.now() - configCache.at < 30000) return configCache.map;
-  const rows = await db.content.findMany({where: {kind: CONFIG_KIND}});
-  const map = new Map<string, CrmEventConfig>();
-  for (const r of rows) { const c = r.content as Partial<CrmEventConfig>; map.set(r.slug, {enabled: c?.enabled !== false, custom: Array.isArray(c?.custom) ? c.custom : [], updatedAt: c?.updatedAt, updatedBy: c?.updatedBy}); }
-  configCache = {at: Date.now(), map};
-  return map;
-}
-export function resetCrmConfigCache() { configCache = null; }
-export async function crmConfig(db: Db, event: CrmEvent): Promise<CrmEventConfig> {
-  try { return (await crmConfigs(db)).get(event) ?? DEFAULT_CONFIG; } catch { return DEFAULT_CONFIG; }
-}
-
-/** Fields an event sends by default (envelope + its payload). */
-export function crmEventFields(event: CrmEvent): string[] {
-  return [...new Set(['event', 'event_label', 'event_id', 'occurred_at', 'source', ...Object.keys(sampleCrmPayload(event)).filter(k => k !== 'test')])];
-}
-
-/** Validates admin input. Throws a readable message. */
-export function validateCustom(event: CrmEvent, list: unknown): CrmCustomValue[] {
-  if (!Array.isArray(list)) throw new Error('Custom values must be a list.');
-  if (list.length > 25) throw new Error('Up to 25 custom values per webhook.');
-  const fields = new Set(crmEventFields(event)), seen = new Set<string>();
-  return list.map((raw, i) => {
-    const row = raw as Record<string, unknown>;
-    const key = String(row?.key ?? '').trim();
-    const source = String(row?.source ?? '').trim();
-    const n = 'Row ' + (i + 1) + ': ';
-    if (!/^[a-z][a-z0-9_]{0,39}$/.test(key)) throw new Error(n + 'field name must be lower case letters, numbers or _ (max 40), starting with a letter.');
-    if (RESERVED.has(key) || fields.has(key)) throw new Error(n + '"' + key + '" is already sent by default. Pick another name.');
-    if (seen.has(key)) throw new Error(n + '"' + key + '" is used twice.');
-    seen.add(key);
-    if (source === 'static') {
-      const value = String(row?.value ?? '');
-      if (value.length > 500) throw new Error(n + 'fixed text is limited to 500 characters.');
-      return {key, source, value};
-    }
-    if (source.startsWith('field:') && fields.has(source.slice(6))) return {key, source};
-    if (source.startsWith('site:') && source.slice(5) in CRM_SITE_VALUES) return {key, source};
-    throw new Error(n + 'choose a value from the list.');
-  });
-}
-
-export function applyCustom(body: Record<string, unknown>, custom: CrmCustomValue[]) {
-  const out: Record<string, unknown> = {...body};
-  for (const c of custom) {
-    if (RESERVED.has(c.key)) continue;
-    if (c.source === 'static') out[c.key] = c.value ?? '';
-    else if (c.source.startsWith('field:')) { const v = body[c.source.slice(6)]; out[c.key] = v === undefined || v === null ? '' : v; }
-    else if (c.source.startsWith('site:')) out[c.key] = CRM_SITE_VALUES[c.source.slice(5)]?.value() ?? '';
-  }
-  return out;
-}
-const MAX_ATTEMPTS = 8;
-const RETRY_WINDOW_MS = 48 * 3600000;
-const inFlight = new Set<string>();
-
-/** https only. Anything else is treated as not configured. */
-export function crmWebhookUrl(event: CrmEvent, env: Record<string, string | undefined> = process.env): string | null {
-  const raw = env[CRM_EVENTS[event].env]?.trim();
-  if (!raw) return null;
-  try { const url = new URL(raw); return url.protocol === 'https:' ? url.toString() : null; } catch { return null; }
-}
+export type CrmHeader = {key: string; value: string; secret: boolean};
+export const CRM_FILTER_OPS = {equals: 'is', not_equals: 'is not', contains: 'contains', not_contains: 'does not contain', gt: 'is greater than', lt: 'is less than', empty: 'is empty', not_empty: 'is not empty'} as const;
+export type CrmFilter = {field: string; op: keyof typeof CRM_FILTER_OPS; value: string};
+export type CrmTrigger = CrmEvent | '*';
+export type CrmWebhook = {
+  id: string; name: string; description: string; event: CrmTrigger; url: string; method: 'POST' | 'PUT' | 'PATCH';
+  headers: CrmHeader[]; fieldMode: 'all' | 'selected'; fields: string[]; rename: Record<string, string>;
+  custom: CrmCustomValue[]; filters: CrmFilter[]; filterMatch: 'all' | 'any'; enabled: boolean;
+  builtIn: string | null; createdAt: string; updatedAt: string; updatedBy: string | null;
+};
 
 const clip = (v: unknown, n = 2000) => String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ').slice(0, n);
 export const dollars = (minor: number | null | undefined) => Math.round(Number(minor || 0)) / 100;
@@ -123,58 +75,243 @@ export function envelope(event: CrmEvent, eventId: string, data: CrmPayload, occ
 
 export const crmEventId = (event: CrmEvent, dedupeKey: string) => createHash('sha256').update(event + '|' + dedupeKey).digest('hex').slice(0, 32);
 
-async function post(url: string, body: object): Promise<{ok: boolean; status: number}> {
-  const r = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'user-agent': 'WorkspaceJunction-Webhooks/1.0'}, body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
+/* ───────────── Fields, shaping and conditions ───────────── */
+
+const ENVELOPE = ['event', 'event_label', 'event_id', 'occurred_at', 'source'];
+/** Fields an event sends (envelope + its payload). '*' = every field of every event. */
+export function crmEventFields(event: CrmTrigger): string[] {
+  const events = event === '*' ? Object.keys(CRM_EVENTS) as CrmEvent[] : [event];
+  return [...new Set([...ENVELOPE, ...events.flatMap(e => Object.keys(sampleCrmPayload(e)).filter(k => k !== 'test'))])];
+}
+
+const asText = (v: unknown) => v === null || v === undefined ? '' : Array.isArray(v) ? v.join(', ') : String(v);
+function check(f: CrmFilter, raw: unknown) {
+  const v = asText(raw).trim(), want = String(f.value ?? '').trim();
+  switch (f.op) {
+    case 'equals': return v.toLowerCase() === want.toLowerCase();
+    case 'not_equals': return v.toLowerCase() !== want.toLowerCase();
+    case 'contains': return v.toLowerCase().includes(want.toLowerCase());
+    case 'not_contains': return !v.toLowerCase().includes(want.toLowerCase());
+    case 'gt': return v !== '' && Number(v) > Number(want);
+    case 'lt': return v !== '' && Number(v) < Number(want);
+    case 'empty': return v === '';
+    case 'not_empty': return v !== '';
+  }
+  return false;
+}
+/** True when the event passes this webhook's conditions (no conditions = always). */
+export function crmMatches(hook: Pick<CrmWebhook, 'filters' | 'filterMatch'>, base: Record<string, unknown>) {
+  if (!hook.filters.length) return true;
+  const results = hook.filters.map(f => check(f, base[f.field]));
+  return hook.filterMatch === 'any' ? results.some(Boolean) : results.every(Boolean);
+}
+/** Builds what the webhook receives: chosen fields (renamed), then custom values. */
+export function shapeBody(hook: Pick<CrmWebhook, 'fieldMode' | 'fields' | 'rename' | 'custom'>, base: Record<string, unknown>) {
+  const out: Record<string, unknown> = {};
+  const keys = hook.fieldMode === 'all' ? Object.keys(base).filter(k => k !== 'test') : hook.fields.filter(k => k in base);
+  for (const k of keys) out[hook.rename[k] || k] = base[k];
+  for (const c of hook.custom) {
+    if (c.source === 'static') out[c.key] = c.value ?? '';
+    else if (c.source.startsWith('field:')) { const v = base[c.source.slice(6)]; out[c.key] = v === undefined || v === null ? '' : v; }
+    else if (c.source.startsWith('site:')) out[c.key] = CRM_SITE_VALUES[c.source.slice(5)]?.value() ?? '';
+  }
+  if (base.test === true) out.test = true;
+  return out;
+}
+
+/* ───────────── Validation ───────────── */
+
+const FORBIDDEN_HEADERS = new Set(['host', 'content-length', 'content-type', 'connection', 'transfer-encoding', 'te', 'upgrade', 'keep-alive', 'proxy-authorization', 'expect']);
+export function privateIp(ip: string) {
+  const v = ip.toLowerCase().replace(/^::ffff:/, '');
+  if (isIP(v) === 4) {
+    const [a, b] = v.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v);
+}
+function checkUrl(raw: string) {
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error('Enter a full URL starting with https://'); }
+  if (u.protocol !== 'https:') throw new Error('The webhook URL must start with https://');
+  if (u.username || u.password) throw new Error('Put credentials in a header, not in the URL.');
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  if (/^(localhost|.*\.local|.*\.internal|.*\.localhost)$/i.test(host) || (isIP(host) && privateIp(host))) throw new Error('Private or local addresses are not allowed.');
+  if (raw.length > 2000) throw new Error('The URL is too long.');
+  return u.toString();
+}
+type Resolver = (host: string) => Promise<string[]>;
+const dnsResolver: Resolver = async host => (await lookup(host, {all: true})).map(a => a.address);
+let resolveHost: Resolver = dnsResolver;
+/** Tests replace DNS. */
+export function setCrmResolver(r: Resolver | null) { resolveHost = r ?? dnsResolver; }
+
+const NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,59}$/;
+export function validateWebhook(input: unknown, existing: CrmWebhook | null, opts: {preview?: boolean} = {}): Omit<CrmWebhook, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy' | 'builtIn'> {
+  const b = (input ?? {}) as Record<string, unknown>;
+  const name = String(b.name ?? '').trim();
+  if (!opts.preview && (!name || name.length > 80)) throw new Error('Give the webhook a name (up to 80 characters).');
+  const description = String(b.description ?? '').trim().slice(0, 300);
+  const event = String(b.event ?? '') as CrmTrigger;
+  if (event !== '*' && !(event in CRM_EVENTS)) throw new Error('Choose the website event that triggers this webhook.');
+  const rawUrl = String(b.url ?? '').trim();
+  const url = opts.preview && !rawUrl ? '' : checkUrl(rawUrl);
+  const method = String(b.method ?? 'POST').toUpperCase();
+  if (!['POST', 'PUT', 'PATCH'].includes(method)) throw new Error('Method must be POST, PUT or PATCH.');
+  const headersIn = Array.isArray(b.headers) ? b.headers : [];
+  if (headersIn.length > 15) throw new Error('Up to 15 headers.');
+  const seenH = new Set<string>();
+  const headers: CrmHeader[] = headersIn.map((h, i) => {
+    const r = h as Record<string, unknown>, key = String(r?.key ?? '').trim(), secret = r?.secret === true;
+    let value = String(r?.value ?? '');
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,60}$/.test(key)) throw new Error('Header ' + (i + 1) + ': enter a valid header name.');
+    if (FORBIDDEN_HEADERS.has(key.toLowerCase())) throw new Error('Header ' + (i + 1) + ': "' + key + '" is set automatically.');
+    if (seenH.has(key.toLowerCase())) throw new Error('Header "' + key + '" is listed twice.');
+    seenH.add(key.toLowerCase());
+    if (value === KEEP) { const old = existing?.headers.find(x => x.key.toLowerCase() === key.toLowerCase()); if (!old) throw new Error('Header "' + key + '": enter its value.'); value = old.value; }
+    if (/[\r\n]/.test(value) || value.length > 1000) throw new Error('Header "' + key + '": the value is too long or has line breaks.');
+    return {key, value, secret};
+  });
+  const available = new Set(crmEventFields(event));
+  const fieldMode = b.fieldMode === 'selected' ? 'selected' : 'all';
+  const fields = [...new Set((Array.isArray(b.fields) ? b.fields : []).map(String).filter(f => available.has(f)))];
+  const customIn = Array.isArray(b.custom) ? b.custom : [];
+  if (fieldMode === 'selected' && !fields.length && !customIn.length) throw new Error('Pick at least one field to send, or add a custom value.');
+  const renameIn = (b.rename && typeof b.rename === 'object' ? b.rename : {}) as Record<string, unknown>;
+  const rename: Record<string, string> = {};
+  for (const [k, v] of Object.entries(renameIn)) {
+    const to = String(v ?? '').trim();
+    if (!to || to === k || !available.has(k)) continue;
+    if (!NAME.test(to)) throw new Error('"' + k + '" can be renamed to letters, numbers, _ . or - (max 60), starting with a letter.');
+    rename[k] = to;
+  }
+  const outNames = new Set<string>();
+  for (const k of fieldMode === 'all' ? [...available] : fields) { const n = rename[k] || k; if (outNames.has(n)) throw new Error('Two fields would be sent as "' + n + '". Rename one of them.'); outNames.add(n); }
+  if (customIn.length > 25) throw new Error('Up to 25 custom values.');
+  const custom: CrmCustomValue[] = customIn.map((raw, i) => {
+    const r = raw as Record<string, unknown>, key = String(r?.key ?? '').trim(), source = String(r?.source ?? '').trim(), n = 'Custom value ' + (i + 1) + ': ';
+    if (!NAME.test(key)) throw new Error(n + 'the name must be letters, numbers, _ . or - (max 60), starting with a letter.');
+    if (outNames.has(key) || key === 'test') throw new Error(n + '"' + key + '" is already sent. Pick another name.');
+    outNames.add(key);
+    if (source === 'static') { const value = String(r?.value ?? ''); if (value.length > 500) throw new Error(n + 'fixed text is limited to 500 characters.'); return {key, source, value}; }
+    if (source.startsWith('field:') && available.has(source.slice(6))) return {key, source};
+    if (source.startsWith('site:') && source.slice(5) in CRM_SITE_VALUES) return {key, source};
+    throw new Error(n + 'choose a value from the list.');
+  });
+  const filtersIn = Array.isArray(b.filters) ? b.filters : [];
+  if (filtersIn.length > 10) throw new Error('Up to 10 conditions.');
+  const filters: CrmFilter[] = filtersIn.map((raw, i) => {
+    const r = raw as Record<string, unknown>, field = String(r?.field ?? ''), op = String(r?.op ?? '') as CrmFilter['op'];
+    if (!available.has(field)) throw new Error('Condition ' + (i + 1) + ': choose a field.');
+    if (!(op in CRM_FILTER_OPS)) throw new Error('Condition ' + (i + 1) + ': choose a rule.');
+    const value = String(r?.value ?? '').slice(0, 200);
+    if ((op === 'gt' || op === 'lt') && (value.trim() === '' || !Number.isFinite(Number(value)))) throw new Error('Condition ' + (i + 1) + ': enter a number.');
+    return {field, op, value: op === 'empty' || op === 'not_empty' ? '' : value};
+  });
+  return {name: name || 'Untitled webhook', description, event, url, method: method as CrmWebhook['method'], headers, fieldMode, fields, rename, custom, filters, filterMatch: b.filterMatch === 'any' ? 'any' : 'all', enabled: b.enabled !== false};
+}
+
+/* ───────────── Storage ───────────── */
+
+let hookCache: {at: number; list: CrmWebhook[]} | null = null;
+let seeded = false;
+export function resetCrmCache() { hookCache = null; seeded = false; }
+
+/** One-time import of the original env-configured GoHighLevel webhooks (and their old custom values). */
+async function ensureSeeded(db: Db) {
+  if (seeded) return;
+  const marker = await db.content.findUnique({where: {kind_slug: {kind: SEED_KIND, slug: 'v1'}}});
+  if (!marker) {
+    const legacy = new Map<string, {enabled?: boolean; custom?: CrmCustomValue[]}>();
+    try { for (const r of await db.content.findMany({where: {kind: LEGACY_CONFIG_KIND}})) legacy.set(r.slug, r.content as never); } catch { /* none */ }
+    const now = new Date().toISOString();
+    for (const event of Object.keys(CRM_EVENTS) as CrmEvent[]) {
+      const raw = process.env[CRM_EVENTS[event].env]?.trim();
+      if (!raw) continue;
+      let url: string; try { url = checkUrl(raw); } catch { continue; }
+      const old = legacy.get(event) ?? {};
+      const hook: CrmWebhook = {id: 'ghl-' + event.replace('.', '-'), name: 'GoHighLevel: ' + GHL_WORKFLOW[event], description: 'Workflow "Website: ' + GHL_WORKFLOW[event] + '" in the GoHighLevel folder "Webhooks From Website". Creates or updates the contact.', event, url, method: 'POST', headers: [], fieldMode: 'all', fields: [], rename: {}, custom: Array.isArray(old.custom) ? old.custom : [], filters: [], filterMatch: 'all', enabled: old.enabled !== false, builtIn: event, createdAt: now, updatedAt: now, updatedBy: 'system'};
+      await db.content.upsert({where: {kind_slug: {kind: ENDPOINT_KIND, slug: hook.id}}, create: {kind: ENDPOINT_KIND, slug: hook.id, title: hook.name, status: 'DRAFT', content: hook as object}, update: {}});
+    }
+    await db.content.upsert({where: {kind_slug: {kind: SEED_KIND, slug: 'v1'}}, create: {kind: SEED_KIND, slug: 'v1', title: 'seeded', status: 'DRAFT', content: {at: now} as object}, update: {}});
+  }
+  seeded = true;
+}
+
+export async function crmWebhooks(db: Db, fresh = false): Promise<CrmWebhook[]> {
+  if (!fresh && hookCache && Date.now() - hookCache.at < 30000) return hookCache.list;
+  await ensureSeeded(db);
+  const rows = await db.content.findMany({where: {kind: ENDPOINT_KIND}, orderBy: {createdAt: 'asc'}});
+  const list = rows.map(r => r.content as unknown as CrmWebhook).filter(h => h && h.id);
+  hookCache = {at: Date.now(), list};
+  return list;
+}
+async function saveHook(db: Db, hook: CrmWebhook) {
+  await db.content.upsert({where: {kind_slug: {kind: ENDPOINT_KIND, slug: hook.id}}, create: {kind: ENDPOINT_KIND, slug: hook.id, title: hook.name, status: 'DRAFT', content: hook as object}, update: {title: hook.name, content: hook as object}});
+  hookCache = null;
+}
+
+/* ───────────── Delivery ───────────── */
+
+async function post(hook: CrmWebhook, body: object): Promise<{ok: boolean; status: number}> {
+  const host = new URL(hook.url).hostname.replace(/^\[|\]$/g, '');
+  const addrs = isIP(host) ? [host] : await resolveHost(host);
+  if (!addrs.length || addrs.some(privateIp)) throw Object.assign(new Error('blocked'), {name: 'BLOCKED_ADDRESS'});
+  const headers: Record<string, string> = {'content-type': 'application/json', 'user-agent': 'WorkspaceJunction-Webhooks/2.0'};
+  for (const h of hook.headers) headers[h.key] = h.value;
+  const r = await fetch(hook.url, {method: hook.method, headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(10000)});
   await r.arrayBuffer().catch(() => undefined);
   return {ok: r.ok, status: r.status};
 }
 
-async function deliverRow(db: Db, id: string, event: CrmEvent, body: object, attempts: number) {
+async function deliverRow(db: Db, id: string, webhookId: string, event: string, body: object, attempts: number) {
   if (inFlight.has(id)) return;
   inFlight.add(id);
-  let result: {ok: boolean; status: number} = {ok: false, status: 0};
-  let error = '';
+  let result = {ok: false, status: 0}, error = '';
   try {
-    const url = crmWebhookUrl(event);
-    if (!url) { error = 'NOT_CONFIGURED'; }
-    else { result = await post(url, body); if (!result.ok) error = 'HTTP_' + result.status; }
+    const hook = (await crmWebhooks(db)).find(h => h.id === webhookId);
+    if (!hook) error = 'WEBHOOK_DELETED';
+    else if (!hook.enabled) error = 'WEBHOOK_OFF';
+    else { result = await post(hook, body); if (!result.ok) error = 'HTTP_' + result.status; }
   } catch (e) {
     error = e instanceof Error ? (e.name === 'TimeoutError' ? 'TIMEOUT' : e.name) : 'Error';
-  } finally {
-    inFlight.delete(id);
-  }
+  } finally { inFlight.delete(id); }
   const tries = attempts + 1;
-  /* Only a malformed request or a deleted/forbidden trigger is permanent. GoHighLevel answers 422
-     "Billing failure" transiently, so 422, 408 and 429 are retried like 5xx. */
-  const permanent = error === 'NOT_CONFIGURED' || [400, 401, 403, 404, 410, 413].includes(result.status);
+  /* A malformed request, missing/forbidden trigger, redirect, removed webhook or blocked address is permanent.
+     GoHighLevel answers 422 "Billing failure" transiently, so 422, 408, 429 and 5xx are retried. */
+  const permanent = ['WEBHOOK_DELETED', 'WEBHOOK_OFF', 'BLOCKED_ADDRESS'].includes(error) || [400, 401, 403, 404, 405, 410, 413].includes(result.status) || (result.status >= 300 && result.status < 400);
   const done = result.ok || permanent || tries >= MAX_ATTEMPTS;
-  if (!result.ok) logEvent(done ? 'error' : 'warn', 'crm_webhook.failed', {event, eventId: id, attempts: tries, reason: error});
+  if (!result.ok) logEvent(done ? 'error' : 'warn', 'crm_webhook.failed', {event, webhookId, deliveryId: id, attempts: tries, reason: error});
   await db.content.update({
     where: {kind_slug: {kind: KIND, slug: id}},
-    data: {enabled: !done, content: {event, body, attempts: tries, delivered: result.ok, status: result.ok ? 'DELIVERED' : done ? 'DEAD' : 'RETRYING', lastError: error || null, lastAttemptAt: new Date().toISOString()} as object},
+    data: {enabled: !done, content: {event, webhookId, body, attempts: tries, delivered: result.ok, status: result.ok ? 'DELIVERED' : done ? 'DEAD' : 'RETRYING', httpStatus: result.status || null, lastError: error || null, lastAttemptAt: new Date().toISOString()} as object},
   }).catch(() => undefined);
 }
 
 /**
- * Record and send one CRM webhook. `build` runs only when the event has a URL, so unconfigured
- * events cost nothing. Never throws.
+ * Sends one website event to every enabled webhook listening to it. `build` runs only when at least
+ * one webhook listens, so unused events cost nothing. Never throws.
  */
 export async function emitCrmWebhook(db: Db | undefined | null, event: CrmEvent, dedupeKey: string, build: () => Promise<CrmPayload | null> | CrmPayload | null): Promise<void> {
   try {
-    if (!db || !crmWebhookUrl(event) || !dedupeKey) return;
-    const config = await crmConfig(db, event);
-    if (!config.enabled) return;
+    if (!db || !dedupeKey) return;
+    const hooks = (await crmWebhooks(db)).filter(h => h.enabled && (h.event === event || h.event === '*'));
+    if (!hooks.length) return;
     const data = await build();
     if (!data) return;
-    const id = crmEventId(event, dedupeKey);
-    const body = applyCustom(envelope(event, id, data), config.custom);
-    try {
-      await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, body, attempts: 0, delivered: false, status: 'PENDING'} as object}});
-    } catch (e) {
-      if ((e as {code?: string})?.code === 'P2002') return; // already recorded: never send twice
-      throw e;
+    const base = envelope(event, crmEventId(event, dedupeKey), data) as Record<string, unknown>;
+    for (const hook of hooks) {
+      if (!crmMatches(hook, base)) continue;
+      const body = shapeBody(hook, base);
+      const id = createHash('sha256').update(hook.id + '|' + event + '|' + dedupeKey).digest('hex').slice(0, 32);
+      try {
+        await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, webhookId: hook.id, body, attempts: 0, delivered: false, status: 'PENDING'} as object}});
+      } catch (e) {
+        if ((e as {code?: string})?.code === 'P2002') continue; // already recorded: never send twice
+        throw e;
+      }
+      setImmediate(() => void deliverRow(db, id, hook.id, event, body, 0).catch(() => undefined));
     }
-    setImmediate(() => void deliverRow(db, id, event, body, 0).catch(() => undefined));
   } catch {
     logEvent('warn', 'crm_webhook.emit_failed', {event});
   }
@@ -244,76 +381,121 @@ export function sampleCrmPayload(event: CrmEvent): CrmPayload {
   }
 }
 
-/** Sends the sample payload (with this event's custom values) now and waits for the answer. */
-export async function sendCrmTest(db: Db, event: CrmEvent) {
-  if (!crmWebhookUrl(event)) throw new Error('No webhook URL is set for this event. Add it in System settings → CRM webhooks.');
-  const config = await crmConfig(db, event);
-  const id = 'test-' + randomUUID().replace(/-/g, '').slice(0, 27);
-  const body = applyCustom(envelope(event, id, sampleCrmPayload(event)), config.custom);
-  await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, body, attempts: 0, delivered: false, status: 'PENDING', test: true} as object}});
-  await deliverRow(db, id, event, body, 0);
-  const row = await db.content.findUnique({where: {kind_slug: {kind: KIND, slug: id}}});
-  const c = (row?.content ?? {}) as {status?: string; lastError?: string | null};
-  return {status: c.status ?? 'UNKNOWN', error: c.lastError ?? null, body};
+
+/** Sample event for a webhook (its own event, or the chosen one for "every event"). */
+function sampleBase(hook: Pick<CrmWebhook, 'event'>, chosen?: string) {
+  const event = (hook.event !== '*' ? hook.event : chosen && chosen in CRM_EVENTS ? chosen : 'payment.succeeded') as CrmEvent;
+  return {event, base: envelope(event, 'test-' + randomUUID().replace(/-/g, '').slice(0, 12), sampleCrmPayload(event)) as Record<string, unknown>};
 }
 
-function maskUrl(url: string | null) {
-  if (!url) return null;
-  try { const u = new URL(url); const tail = u.pathname.replace(/\/+$/, '').slice(-6); return u.host + '/…' + tail; } catch { return 'set'; }
+/** Sends example data (marked test: true) to one webhook now and waits for the answer. Conditions are skipped. */
+export async function sendCrmTest(db: Db, webhookId: string, chosen?: string) {
+  const hook = (await crmWebhooks(db, true)).find(h => h.id === webhookId);
+  if (!hook) throw new Error('Webhook not found.');
+  if (!hook.enabled) throw new Error('Switch the webhook on before sending a test.');
+  const {event, base} = sampleBase(hook, chosen);
+  const body = shapeBody(hook, base);
+  const id = 'test-' + randomUUID().replace(/-/g, '').slice(0, 27);
+  await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, webhookId, body, attempts: 0, delivered: false, status: 'PENDING', test: true} as object}});
+  await deliverRow(db, id, webhookId, event, body, 0);
+  const row = await db.content.findUnique({where: {kind_slug: {kind: KIND, slug: id}}});
+  const c = (row?.content ?? {}) as {status?: string; lastError?: string | null; httpStatus?: number | null};
+  return {status: c.status ?? 'UNKNOWN', error: c.lastError ?? null, httpStatus: c.httpStatus ?? null, matched: crmMatches(hook, base), body};
 }
+
+const view = (h: CrmWebhook) => ({...h, headers: h.headers.map(x => x.secret ? {key: x.key, value: '', secret: true, saved: true} : {...x, saved: true})});
 
 /** Everything the admin page shows. */
 export async function crmOverview(db: Db) {
-  const configs = await crmConfigs(db);
+  const hooks = await crmWebhooks(db, true);
   const since = new Date(Date.now() - 7 * 86400000);
-  const rows = await db.content.findMany({where: {kind: KIND}, orderBy: {createdAt: 'desc'}, take: 400, select: {slug: true, title: true, createdAt: true, content: true}});
-  const site = Object.entries(CRM_SITE_VALUES).map(([k, v]) => ({value: 'site:' + k, label: v.label, example: v.value()}));
+  const rows = await db.content.findMany({where: {kind: KIND}, orderBy: {createdAt: 'desc'}, take: 1000, select: {slug: true, title: true, createdAt: true, content: true}});
   return {
-    siteValues: site,
-    events: (Object.keys(CRM_EVENTS) as CrmEvent[]).map(event => {
-      const meta = CRM_EVENTS[event];
-      const url = crmWebhookUrl(event);
-      const sample = envelope(event, 'example', sampleCrmPayload(event)) as Record<string, unknown>;
-      const mine = rows.filter(r => r.title === event);
-      const week = mine.filter(r => r.createdAt >= since);
+    siteValues: Object.entries(CRM_SITE_VALUES).map(([k, v]) => ({value: 'site:' + k, label: v.label, example: v.value()})),
+    operators: Object.entries(CRM_FILTER_OPS).map(([value, label]) => ({value, label})),
+    events: [
+      ...(Object.keys(CRM_EVENTS) as CrmEvent[]).map(event => {
+        const sample = envelope(event, 'example', sampleCrmPayload(event)) as Record<string, unknown>;
+        return {event, label: CRM_EVENTS[event].label, help: CRM_EVENTS[event].help, fields: crmEventFields(event).map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: sample[name] ?? ''}))};
+      }),
+      {event: '*', label: 'Every event', help: 'Sends all 12 website events to this webhook. The "event" field tells them apart.', fields: crmEventFields('*').map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: ''}))},
+    ],
+    webhooks: hooks.map(h => {
+      const mine = rows.filter(r => (r.content as {webhookId?: string}).webhookId === h.id);
       const st = (r: typeof mine[number]) => (r.content as {status?: string}).status;
-      const config = configs.get(event) ?? DEFAULT_CONFIG;
+      const week = mine.filter(r => r.createdAt >= since);
       return {
-        event, label: meta.label, help: meta.help, settingKey: meta.env, configured: !!url, urlPreview: maskUrl(url), config,
-        fields: crmEventFields(event).map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: sample[name] === undefined ? '' : sample[name]})),
+        ...view(h),
         stats: {sent7d: week.filter(r => st(r) === 'DELIVERED').length, failed7d: week.filter(r => st(r) === 'DEAD').length, retrying: mine.filter(r => st(r) === 'RETRYING' || st(r) === 'PENDING').length, lastSentAt: mine.find(r => st(r) === 'DELIVERED')?.createdAt ?? null},
-        recent: mine.slice(0, 10).map(r => { const c = r.content as {status?: string; attempts?: number; lastError?: string | null; lastAttemptAt?: string; test?: boolean; body?: Record<string, unknown>}; return {id: r.slug, at: r.createdAt, status: c.status, attempts: c.attempts ?? 0, error: c.lastError ?? null, test: !!(c.test || c.body?.test), email: String(c.body?.email ?? ''), body: c.body ?? {}}; }),
+        recent: mine.slice(0, 15).map(r => { const c = r.content as {status?: string; attempts?: number; lastError?: string | null; httpStatus?: number | null; test?: boolean; body?: Record<string, unknown>}; return {id: r.slug, event: r.title, at: r.createdAt, status: c.status, attempts: c.attempts ?? 0, httpStatus: c.httpStatus ?? null, error: c.lastError ?? null, test: !!(c.test || c.body?.test), email: String(c.body?.email ?? ''), body: c.body ?? {}}; }),
       };
     }),
   };
 }
 
 type Actor = {user: {id: string; email: string}};
+const bad = (e: unknown) => new BadRequestException(e instanceof Error ? e.message : 'Invalid webhook');
+
 @Controller('admin/crm-webhooks')
 @UseGuards(AuthGuard)
 @Roles('ADMIN')
 export class CrmWebhooksAdminController {
   constructor(@Inject(Db) private readonly db: Db) {}
   @Get() overview() { return crmOverview(this.db); }
-  @Put(':event') async save(@Param('event') event: string, @Body() body: {enabled?: unknown; custom?: unknown}, @Req() req: Actor) {
-    if (!(event in CRM_EVENTS)) throw new NotFoundException('Unknown event');
-    let custom: CrmCustomValue[];
-    try { custom = validateCustom(event as CrmEvent, body?.custom ?? []); } catch (e) { throw new BadRequestException(e instanceof Error ? e.message : 'Invalid custom values'); }
-    const config: CrmEventConfig = {enabled: body?.enabled !== false, custom, updatedAt: new Date().toISOString(), updatedBy: req.user?.email};
-    await this.db.content.upsert({where: {kind_slug: {kind: CONFIG_KIND, slug: event}}, create: {kind: CONFIG_KIND, slug: event, title: event, status: 'DRAFT', content: config as object}, update: {content: config as object}});
-    configCache = null;
-    return {saved: true, config};
+
+  @Post() async create(@Body() body: unknown, @Req() req: Actor) {
+    let data; try { data = validateWebhook(body, null); } catch (e) { throw bad(e); }
+    if ((await crmWebhooks(this.db, true)).length >= 100) throw new BadRequestException('Up to 100 webhooks.');
+    const now = new Date().toISOString();
+    const hook: CrmWebhook = {...data, id: 'wh-' + randomUUID().slice(0, 13), builtIn: null, createdAt: now, updatedAt: now, updatedBy: req.user?.email ?? null};
+    await saveHook(this.db, hook);
+    return view(hook);
   }
-  @Post(':event/test') @Throttle({default: {limit: 10, ttl: 60000}}) async test(@Param('event') event: string) {
-    if (!(event in CRM_EVENTS)) throw new NotFoundException('Unknown event');
-    try { return await sendCrmTest(this.db, event as CrmEvent); } catch (e) { throw new BadRequestException(e instanceof Error ? e.message : 'Test failed'); }
+
+  /** Must be declared before ':id' routes. */
+  @Post('preview') @Throttle({default: {limit: 120, ttl: 60000}}) async preview(@Body() body: {webhook?: unknown; id?: string; sampleEvent?: string}) {
+    const old = body?.id ? (await crmWebhooks(this.db)).find(h => h.id === body.id) ?? null : null;
+    let data; try { data = validateWebhook(body?.webhook, old, {preview: true}); } catch (e) { return {error: e instanceof Error ? e.message : 'Invalid', event: null, body: null, matched: false}; }
+    const {event, base} = sampleBase(data, body?.sampleEvent);
+    return {error: null, event, body: shapeBody(data, base), matched: crmMatches(data, base)};
+  }
+
+  @Put(':id') async update(@Param('id') id: string, @Body() body: unknown, @Req() req: Actor) {
+    const old = (await crmWebhooks(this.db, true)).find(h => h.id === id);
+    if (!old) throw new NotFoundException('Webhook not found');
+    let data; try { data = validateWebhook(body, old); } catch (e) { throw bad(e); }
+    const hook: CrmWebhook = {...old, ...data, updatedAt: new Date().toISOString(), updatedBy: req.user?.email ?? null};
+    await saveHook(this.db, hook);
+    return view(hook);
+  }
+
+  @Delete(':id') async remove(@Param('id') id: string) {
+    const old = (await crmWebhooks(this.db, true)).find(h => h.id === id);
+    if (!old) throw new NotFoundException('Webhook not found');
+    await this.db.content.delete({where: {kind_slug: {kind: ENDPOINT_KIND, slug: id}}});
+    hookCache = null;
+    return {deleted: true};
+  }
+
+  @Post(':id/duplicate') async duplicate(@Param('id') id: string, @Req() req: Actor) {
+    const old = (await crmWebhooks(this.db, true)).find(h => h.id === id);
+    if (!old) throw new NotFoundException('Webhook not found');
+    const now = new Date().toISOString();
+    const hook: CrmWebhook = {...old, id: 'wh-' + randomUUID().slice(0, 13), name: (old.name + ' (copy)').slice(0, 80), enabled: false, builtIn: null, createdAt: now, updatedAt: now, updatedBy: req.user?.email ?? null};
+    await saveHook(this.db, hook);
+    return view(hook);
+  }
+
+  @Post(':id/test') @Throttle({default: {limit: 10, ttl: 60000}}) async test(@Param('id') id: string, @Body() body: {sampleEvent?: string}) {
+    try { return await sendCrmTest(this.db, id, body?.sampleEvent); } catch (e) { throw bad(e); }
   }
 }
 
-/** Retries undelivered webhooks with backoff. One sweep every 2 minutes, 48-hour window. */
+/** Retries undelivered webhooks with backoff (every 2 minutes, 48-hour window) and prunes the 30-day log. */
 @Injectable()
 export class CrmWebhookWorker implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
+  private lastPrune = 0;
   constructor(@Inject(Db) private readonly db: Db) {}
   onModuleInit() {
     if (process.env.NODE_ENV === 'test' || process.env.CRM_WEBHOOK_WORKER === 'off') return;
@@ -321,18 +503,16 @@ export class CrmWebhookWorker implements OnModuleInit, OnModuleDestroy {
     this.timer.unref();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
-  private lastPrune = 0;
   async sweep(now = Date.now()) {
-    /* Delivery log is kept for 30 days. */
     if (now - this.lastPrune > 3600000) { this.lastPrune = now; try { await this.db.content.deleteMany({where: {kind: KIND, createdAt: {lt: new Date(now - RETENTION_MS)}}}); } catch { /* next hour */ } }
     const rows = await this.db.content.findMany({where: {kind: KIND, enabled: true, createdAt: {gte: new Date(now - RETRY_WINDOW_MS)}}, orderBy: {createdAt: 'asc'}, take: 25});
     for (const row of rows) {
-      const c = row.content as {event?: CrmEvent; body?: object; attempts?: number; lastAttemptAt?: string};
-      if (!c?.event || !c.body || !(c.event in CRM_EVENTS)) continue;
+      const c = row.content as {event?: string; webhookId?: string; body?: object; attempts?: number; lastAttemptAt?: string};
+      if (!c?.event || !c.body || !c.webhookId) continue;
       const attempts = Number(c.attempts || 0);
       const last = c.lastAttemptAt ? Date.parse(c.lastAttemptAt) : row.createdAt.getTime();
       if (attempts > 0 && now - last < Math.min(6 * 3600000, 60000 * 2 ** attempts)) continue;
-      await deliverRow(this.db, row.slug, c.event, c.body, attempts);
+      await deliverRow(this.db, row.slug, c.webhookId, c.event, c.body, attempts);
     }
   }
 }

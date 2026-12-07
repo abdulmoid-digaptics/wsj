@@ -11,16 +11,83 @@
  * - Payloads are flat JSON so GoHighLevel can map each field. They carry the contact details the
  *   CRM needs (name, email, phone) and order facts, never card data, tokens or Stripe secrets.
  */
-import {Inject, Injectable, OnModuleDestroy, OnModuleInit} from '@nestjs/common';
-import {createHash} from 'node:crypto';
-import {Db} from './core';
+import {BadRequestException, Body, Controller, Get, Inject, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit, Param, Post, Put, Req, UseGuards} from '@nestjs/common';
+import {Throttle} from '@nestjs/throttler';
+import {createHash, randomUUID} from 'node:crypto';
+import {AuthGuard, Db, Roles} from './core';
 import {logEvent} from './redact';
+import {CRM_FIELD_INFO, CRM_SITE_VALUES} from './crm-events';
 
 import {CRM_EVENTS, type CrmEvent} from './crm-events';
 export {CRM_EVENTS, type CrmEvent};
 export type CrmPayload = Record<string, string | number | boolean | null | undefined | string[]>;
 
 const KIND = 'private-crm-webhook';
+const CONFIG_KIND = 'private-crm-webhook-config';
+const RESERVED = new Set(['event', 'event_label', 'event_id', 'occurred_at', 'source', 'test']);
+const RETENTION_MS = 30 * 86400000;
+
+/* ───────────── Per-event admin settings: on/off and custom values ───────────── */
+
+/** A custom value: `field:<payload field>`, `site:<site value>` or `static` with fixed text. */
+export type CrmCustomValue = {key: string; source: string; value?: string};
+export type CrmEventConfig = {enabled: boolean; custom: CrmCustomValue[]; updatedAt?: string; updatedBy?: string};
+const DEFAULT_CONFIG: CrmEventConfig = {enabled: true, custom: []};
+let configCache: {at: number; map: Map<string, CrmEventConfig>} | null = null;
+
+export async function crmConfigs(db: Db): Promise<Map<string, CrmEventConfig>> {
+  if (configCache && Date.now() - configCache.at < 30000) return configCache.map;
+  const rows = await db.content.findMany({where: {kind: CONFIG_KIND}});
+  const map = new Map<string, CrmEventConfig>();
+  for (const r of rows) { const c = r.content as Partial<CrmEventConfig>; map.set(r.slug, {enabled: c?.enabled !== false, custom: Array.isArray(c?.custom) ? c.custom : [], updatedAt: c?.updatedAt, updatedBy: c?.updatedBy}); }
+  configCache = {at: Date.now(), map};
+  return map;
+}
+export function resetCrmConfigCache() { configCache = null; }
+export async function crmConfig(db: Db, event: CrmEvent): Promise<CrmEventConfig> {
+  try { return (await crmConfigs(db)).get(event) ?? DEFAULT_CONFIG; } catch { return DEFAULT_CONFIG; }
+}
+
+/** Fields an event sends by default (envelope + its payload). */
+export function crmEventFields(event: CrmEvent): string[] {
+  return [...new Set(['event', 'event_label', 'event_id', 'occurred_at', 'source', ...Object.keys(sampleCrmPayload(event)).filter(k => k !== 'test')])];
+}
+
+/** Validates admin input. Throws a readable message. */
+export function validateCustom(event: CrmEvent, list: unknown): CrmCustomValue[] {
+  if (!Array.isArray(list)) throw new Error('Custom values must be a list.');
+  if (list.length > 25) throw new Error('Up to 25 custom values per webhook.');
+  const fields = new Set(crmEventFields(event)), seen = new Set<string>();
+  return list.map((raw, i) => {
+    const row = raw as Record<string, unknown>;
+    const key = String(row?.key ?? '').trim();
+    const source = String(row?.source ?? '').trim();
+    const n = 'Row ' + (i + 1) + ': ';
+    if (!/^[a-z][a-z0-9_]{0,39}$/.test(key)) throw new Error(n + 'field name must be lower case letters, numbers or _ (max 40), starting with a letter.');
+    if (RESERVED.has(key) || fields.has(key)) throw new Error(n + '"' + key + '" is already sent by default. Pick another name.');
+    if (seen.has(key)) throw new Error(n + '"' + key + '" is used twice.');
+    seen.add(key);
+    if (source === 'static') {
+      const value = String(row?.value ?? '');
+      if (value.length > 500) throw new Error(n + 'fixed text is limited to 500 characters.');
+      return {key, source, value};
+    }
+    if (source.startsWith('field:') && fields.has(source.slice(6))) return {key, source};
+    if (source.startsWith('site:') && source.slice(5) in CRM_SITE_VALUES) return {key, source};
+    throw new Error(n + 'choose a value from the list.');
+  });
+}
+
+export function applyCustom(body: Record<string, unknown>, custom: CrmCustomValue[]) {
+  const out: Record<string, unknown> = {...body};
+  for (const c of custom) {
+    if (RESERVED.has(c.key)) continue;
+    if (c.source === 'static') out[c.key] = c.value ?? '';
+    else if (c.source.startsWith('field:')) { const v = body[c.source.slice(6)]; out[c.key] = v === undefined || v === null ? '' : v; }
+    else if (c.source.startsWith('site:')) out[c.key] = CRM_SITE_VALUES[c.source.slice(5)]?.value() ?? '';
+  }
+  return out;
+}
 const MAX_ATTEMPTS = 8;
 const RETRY_WINDOW_MS = 48 * 3600000;
 const inFlight = new Set<string>();
@@ -95,10 +162,12 @@ async function deliverRow(db: Db, id: string, event: CrmEvent, body: object, att
 export async function emitCrmWebhook(db: Db | undefined | null, event: CrmEvent, dedupeKey: string, build: () => Promise<CrmPayload | null> | CrmPayload | null): Promise<void> {
   try {
     if (!db || !crmWebhookUrl(event) || !dedupeKey) return;
+    const config = await crmConfig(db, event);
+    if (!config.enabled) return;
     const data = await build();
     if (!data) return;
     const id = crmEventId(event, dedupeKey);
-    const body = envelope(event, id, data);
+    const body = applyCustom(envelope(event, id, data), config.custom);
     try {
       await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, body, attempts: 0, delivered: false, status: 'PENDING'} as object}});
     } catch (e) {
@@ -175,6 +244,72 @@ export function sampleCrmPayload(event: CrmEvent): CrmPayload {
   }
 }
 
+/** Sends the sample payload (with this event's custom values) now and waits for the answer. */
+export async function sendCrmTest(db: Db, event: CrmEvent) {
+  if (!crmWebhookUrl(event)) throw new Error('No webhook URL is set for this event. Add it in System settings → CRM webhooks.');
+  const config = await crmConfig(db, event);
+  const id = 'test-' + randomUUID().replace(/-/g, '').slice(0, 27);
+  const body = applyCustom(envelope(event, id, sampleCrmPayload(event)), config.custom);
+  await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, body, attempts: 0, delivered: false, status: 'PENDING', test: true} as object}});
+  await deliverRow(db, id, event, body, 0);
+  const row = await db.content.findUnique({where: {kind_slug: {kind: KIND, slug: id}}});
+  const c = (row?.content ?? {}) as {status?: string; lastError?: string | null};
+  return {status: c.status ?? 'UNKNOWN', error: c.lastError ?? null, body};
+}
+
+function maskUrl(url: string | null) {
+  if (!url) return null;
+  try { const u = new URL(url); const tail = u.pathname.replace(/\/+$/, '').slice(-6); return u.host + '/…' + tail; } catch { return 'set'; }
+}
+
+/** Everything the admin page shows. */
+export async function crmOverview(db: Db) {
+  const configs = await crmConfigs(db);
+  const since = new Date(Date.now() - 7 * 86400000);
+  const rows = await db.content.findMany({where: {kind: KIND}, orderBy: {createdAt: 'desc'}, take: 400, select: {slug: true, title: true, createdAt: true, content: true}});
+  const site = Object.entries(CRM_SITE_VALUES).map(([k, v]) => ({value: 'site:' + k, label: v.label, example: v.value()}));
+  return {
+    siteValues: site,
+    events: (Object.keys(CRM_EVENTS) as CrmEvent[]).map(event => {
+      const meta = CRM_EVENTS[event];
+      const url = crmWebhookUrl(event);
+      const sample = envelope(event, 'example', sampleCrmPayload(event)) as Record<string, unknown>;
+      const mine = rows.filter(r => r.title === event);
+      const week = mine.filter(r => r.createdAt >= since);
+      const st = (r: typeof mine[number]) => (r.content as {status?: string}).status;
+      const config = configs.get(event) ?? DEFAULT_CONFIG;
+      return {
+        event, label: meta.label, help: meta.help, settingKey: meta.env, configured: !!url, urlPreview: maskUrl(url), config,
+        fields: crmEventFields(event).map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: sample[name] === undefined ? '' : sample[name]})),
+        stats: {sent7d: week.filter(r => st(r) === 'DELIVERED').length, failed7d: week.filter(r => st(r) === 'DEAD').length, retrying: mine.filter(r => st(r) === 'RETRYING' || st(r) === 'PENDING').length, lastSentAt: mine.find(r => st(r) === 'DELIVERED')?.createdAt ?? null},
+        recent: mine.slice(0, 10).map(r => { const c = r.content as {status?: string; attempts?: number; lastError?: string | null; lastAttemptAt?: string; test?: boolean; body?: Record<string, unknown>}; return {id: r.slug, at: r.createdAt, status: c.status, attempts: c.attempts ?? 0, error: c.lastError ?? null, test: !!(c.test || c.body?.test), email: String(c.body?.email ?? ''), body: c.body ?? {}}; }),
+      };
+    }),
+  };
+}
+
+type Actor = {user: {id: string; email: string}};
+@Controller('admin/crm-webhooks')
+@UseGuards(AuthGuard)
+@Roles('ADMIN')
+export class CrmWebhooksAdminController {
+  constructor(@Inject(Db) private readonly db: Db) {}
+  @Get() overview() { return crmOverview(this.db); }
+  @Put(':event') async save(@Param('event') event: string, @Body() body: {enabled?: unknown; custom?: unknown}, @Req() req: Actor) {
+    if (!(event in CRM_EVENTS)) throw new NotFoundException('Unknown event');
+    let custom: CrmCustomValue[];
+    try { custom = validateCustom(event as CrmEvent, body?.custom ?? []); } catch (e) { throw new BadRequestException(e instanceof Error ? e.message : 'Invalid custom values'); }
+    const config: CrmEventConfig = {enabled: body?.enabled !== false, custom, updatedAt: new Date().toISOString(), updatedBy: req.user?.email};
+    await this.db.content.upsert({where: {kind_slug: {kind: CONFIG_KIND, slug: event}}, create: {kind: CONFIG_KIND, slug: event, title: event, status: 'DRAFT', content: config as object}, update: {content: config as object}});
+    configCache = null;
+    return {saved: true, config};
+  }
+  @Post(':event/test') @Throttle({default: {limit: 10, ttl: 60000}}) async test(@Param('event') event: string) {
+    if (!(event in CRM_EVENTS)) throw new NotFoundException('Unknown event');
+    try { return await sendCrmTest(this.db, event as CrmEvent); } catch (e) { throw new BadRequestException(e instanceof Error ? e.message : 'Test failed'); }
+  }
+}
+
 /** Retries undelivered webhooks with backoff. One sweep every 2 minutes, 48-hour window. */
 @Injectable()
 export class CrmWebhookWorker implements OnModuleInit, OnModuleDestroy {
@@ -186,7 +321,10 @@ export class CrmWebhookWorker implements OnModuleInit, OnModuleDestroy {
     this.timer.unref();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+  private lastPrune = 0;
   async sweep(now = Date.now()) {
+    /* Delivery log is kept for 30 days. */
+    if (now - this.lastPrune > 3600000) { this.lastPrune = now; try { await this.db.content.deleteMany({where: {kind: KIND, createdAt: {lt: new Date(now - RETENTION_MS)}}}); } catch { /* next hour */ } }
     const rows = await this.db.content.findMany({where: {kind: KIND, enabled: true, createdAt: {gte: new Date(now - RETRY_WINDOW_MS)}}, orderBy: {createdAt: 'asc'}, take: 25});
     for (const row of rows) {
       const c = row.content as {event?: CrmEvent; body?: object; attempts?: number; lastAttemptAt?: string};

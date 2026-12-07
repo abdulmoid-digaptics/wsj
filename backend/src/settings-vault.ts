@@ -34,7 +34,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
   {id: 'storage', label: 'Media storage (Cloudflare R2)', description: 'Bucket used for uploaded images.'},
   {id: 'push', label: 'Browser push notifications', description: 'VAPID key pair used to send push notifications.'},
   {id: 'integrations', label: 'Integrations', description: 'Shared secrets for automation tools.'},
-  {id: 'crm', label: 'CRM webhooks (GoHighLevel)', description: 'One GoHighLevel Inbound Webhook URL per website event. Leave a field empty to stop sending that event. Each event is sent once, in the background, and retried for 48 hours if the CRM is down.'},
+  {id: 'crm', label: 'CRM webhooks (GoHighLevel)', description: 'One GoHighLevel Inbound Webhook URL per website event. Leave a field empty to stop sending that event. Each event is sent once, in the background, and retried for 48 hours if the CRM is down. Field details, delivery history, test sends, on/off switches and custom values are in Settings → CRM webhooks.'},
   {id: 'search', label: 'Search integrations', description: 'Read-only access for the SEO dashboard: Google Search Console and Analytics (service account), Bing Webmaster Tools and PageSpeed Insights.'},
   {id: 'site', label: 'Website addresses', description: 'Public origins used for links, CORS and emails. A wrong value can break checkout links; change with care.'},
   {id: 'workers', label: 'Background workers', description: 'Switch background jobs on or off.'},

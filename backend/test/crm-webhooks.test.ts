@@ -78,3 +78,40 @@ test('every event has a sample payload with contact fields and a System settings
     assert.ok(SETTINGS.some(s => s.key === CRM_EVENTS[event].env && s.group === 'crm'), event);
   }
 });
+
+test('custom values: dropdown sources and fixed text are validated and applied', async () => {
+  const {validateCustom, applyCustom, envelope: env, crmEventFields} = await import('../src/crm-webhooks');
+  const custom = validateCustom('payment.succeeded', [
+    {key: 'deal_value', source: 'field:amount'},
+    {key: 'pipeline', source: 'static', value: 'Website sales'},
+    {key: 'business', source: 'site:site.name'},
+  ]);
+  const body = applyCustom(env('payment.succeeded', 'x', sampleCrmPayload('payment.succeeded')), custom);
+  assert.equal(body.deal_value, 199); assert.equal(body.pipeline, 'Website sales'); assert.equal(body.business, 'Workspace Junction');
+  assert.ok(crmEventFields('payment.succeeded').includes('amount'));
+  assert.throws(() => validateCustom('payment.succeeded', [{key: 'email', source: 'static', value: 'x'}]), /already sent/);
+  assert.throws(() => validateCustom('payment.succeeded', [{key: 'Bad Key', source: 'static'}]), /lower case/);
+  assert.throws(() => validateCustom('inquiry.submitted', [{key: 'x', source: 'field:amount'}]), /choose a value/);
+  assert.throws(() => validateCustom('payment.succeeded', [{key: 'a', source: 'static'}, {key: 'a', source: 'static'}]), /twice/);
+});
+
+test('a disabled event is not sent; custom values reach the CRM', async () => {
+  const mod = await import('../src/crm-webhooks');
+  process.env.CRM_WEBHOOK_REFUND_ISSUED = 'https://hooks.example.com/r';
+  process.env.CRM_WEBHOOK_INQUIRY_SUBMITTED = 'https://hooks.example.com/i';
+  const calls: any[] = []; const original = globalThis.fetch;
+  globalThis.fetch = (async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response('{}', {status: 200}); }) as any;
+  try {
+    const db = fakeDb(); let built = false;
+    const plain = db.content.findMany;
+    db.content.findMany = async (q: any) => q.where.kind === 'private-crm-webhook-config'
+      ? [{slug: 'refund.issued', content: {enabled: false, custom: []}}, {slug: 'inquiry.submitted', content: {enabled: true, custom: [{key: 'lead_source', source: 'static', value: 'Website'}, {key: 'interest', source: 'field:service'}]}}]
+      : plain(q);
+    mod.resetCrmConfigCache();
+    await emitCrmWebhook(db, 'refund.issued', 'refund:1', () => { built = true; return {email: 'a@b.co'}; });
+    assert.equal(built, false);
+    await emitCrmWebhook(db, 'inquiry.submitted', 'inquiry:9', () => ({email: 'a@b.co', service: 'Podcast'}));
+    await settle();
+    assert.equal(calls.length, 1); assert.equal(calls[0].lead_source, 'Website'); assert.equal(calls[0].interest, 'Podcast');
+  } finally { globalThis.fetch = original; mod.resetCrmConfigCache(); delete process.env.CRM_WEBHOOK_REFUND_ISSUED; delete process.env.CRM_WEBHOOK_INQUIRY_SUBMITTED; }
+});

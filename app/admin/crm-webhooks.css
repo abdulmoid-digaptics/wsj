@@ -1,0 +1,50 @@
+.crm-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.crm-summary > div { display: grid; gap: 2px; padding: 14px 16px; border: 1px solid #e3ddcf; border-radius: 14px; background: #fff; }
+.crm-summary strong { font-size: 22px; color: #193c32; }
+.crm-summary span { font-size: 13px; color: #59665f; }
+.crm-summary .crm-sum-bad strong { color: #8a1f15; }
+.crm-card { padding: 0; gap: 0; overflow: hidden; }
+.crm-card.is-dirty { border-color: #e3b04b; }
+.crm-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; width: 100%; padding: 14px 18px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; color: inherit; }
+.crm-card-head:hover { background: #faf8f2; }
+.crm-card-head:focus-visible { outline: 2px solid #193c32; outline-offset: -2px; }
+.crm-title { display: grid; gap: 2px; flex: 1 1 220px; min-width: 0; }
+.crm-title h3 { margin: 0; font-size: 15.5px; font-weight: 700; color: #193c32; }
+.crm-title code, .crm-panel code { font-size: 12px; color: #3d4a43; overflow-wrap: anywhere; }
+.crm-chip { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.crm-ok { background: #def2e5; color: #14522f; }
+.crm-warn { background: #fbefd0; color: #6a4a07; }
+.crm-bad { background: #fdeceb; color: #8a1f15; }
+.crm-off { background: #eef0ec; color: #3d4a43; }
+.crm-test { margin-left: 6px; background: #e7ecf8; color: #24427a; }
+.crm-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #3d4a43; }
+.crm-x { margin-left: 6px; color: #8a1f15; }
+.crm-caret { transition: transform .15s; color: #59665f; }
+.crm-caret.is-open { transform: rotate(180deg); }
+.crm-body { display: grid; gap: 18px; padding: 4px 18px 18px; border-top: 1px solid #ece7da; }
+.crm-body h4 { margin: 0 0 4px; font-size: 14px; color: #193c32; }
+.crm-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; padding-top: 14px; }
+.crm-info span { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #59665f; }
+.crm-info p { margin: 2px 0 0; font-size: 13.5px; color: #193c32; line-height: 1.45; }
+.crm-toggle { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; color: #193c32; cursor: pointer; }
+.crm-toggle input { width: 18px; height: 18px; accent-color: #193c32; }
+.crm-note { margin: 0 0 8px; font-size: 12.5px; color: #59665f; line-height: 1.45; }
+.crm-empty { margin: 0 0 8px; font-size: 13px; color: #8a8f8a; }
+.crm-table-wrap { overflow-x: auto; border: 1px solid #ece7da; border-radius: 12px; }
+.crm-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.crm-table th { position: sticky; top: 0; background: #f6f3ea; text-align: left; padding: 8px 10px; font-size: 12px; color: #3d4a43; }
+.crm-table td { padding: 7px 10px; border-top: 1px solid #f0ece2; vertical-align: top; color: #193c32; }
+.crm-table .crm-ex { color: #59665f; overflow-wrap: anywhere; max-width: 280px; }
+.crm-table pre, .crm-preview pre { margin: 6px 0 0; max-height: 320px; overflow: auto; padding: 10px; border-radius: 10px; background: #f6f3ea; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.crm-err { display: block; margin-top: 3px; color: #8a1f15; font-size: 11.5px; }
+.crm-custom { display: grid; gap: 8px; margin-bottom: 8px; }
+.crm-custom-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.4fr) minmax(140px, 1fr) auto; gap: 8px; align-items: center; }
+.crm-sample { font-size: 12.5px; color: #59665f; overflow-wrap: anywhere; }
+.crm-add { justify-self: start; }
+.crm-preview summary, .crm-table summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #193c32; }
+.crm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 720px) {
+  .crm-custom-row { grid-template-columns: 1fr auto; }
+  .crm-custom-row > :nth-child(2), .crm-custom-row > :nth-child(3) { grid-column: 1 / -1; }
+  .crm-last { display: none; }
+}

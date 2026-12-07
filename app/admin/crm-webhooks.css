@@ -48,3 +48,6 @@
   .crm-custom-row > :nth-child(2), .crm-custom-row > :nth-child(3) { grid-column: 1 / -1; }
   .crm-last { display: none; }
 }
+.crm-panel .sys-head h2.crm-h2 { font-size: 16px; }
+.crm-table td:first-child code { white-space: nowrap; }
+.crm-table td:first-child { white-space: nowrap; }

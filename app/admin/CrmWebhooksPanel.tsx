@@ -79,7 +79,7 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
   return <section className="sys-panel crm-panel" aria-labelledby="crm-title">
     <header className="sys-head">
       <div>
-        <h2 id="crm-title"><Webhook size={22}/>CRM webhooks (GoHighLevel)</h2>
+        <h2 id="crm-title" className="crm-h2"><Webhook size={18}/>How it works</h2>
         <p>When something happens on the website, the details are sent to its own GoHighLevel workflow in the <strong>Webhooks From Website</strong> folder. Each workflow creates or updates the contact. Events are sent once, in the background, and retried for 48 hours if GoHighLevel is down. Webhook URLs are changed in System settings → CRM webhooks.</p>
       </div>
       <button className="adm-button adm-secondary" onClick={() => void load()} disabled={loading}><RefreshCw size={16} className={loading ? 'adm-spin' : ''}/>Refresh</button>

@@ -101,3 +101,17 @@
   .crm-cond > :nth-child(2), .crm-cond > :nth-child(3), .crm-custom-row > :nth-child(2), .crm-custom-row > :nth-child(3), .crm-header-row > :nth-child(2) { grid-column: 1 / -1; }
   .crm-last { display: none; }
 }
+
+.crm-tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid #e3ddcf; }
+.crm-tabs button { padding: 10px 14px; border: 0; border-bottom: 3px solid transparent; background: none; font: inherit; font-size: 14px; font-weight: 600; color: #59665f; cursor: pointer; }
+.crm-tabs button.is-active { color: #193c32; border-bottom-color: #d99a0f; }
+.crm-tabs button:focus-visible { outline: 2px solid #193c32; outline-offset: 2px; }
+.crm-emails { display: grid; gap: 14px; }
+.crm-info-alert { background: #eef4f1; color: #193c32; }
+.crm-email-group h3 { margin: 0; font-size: 15px; color: #193c32; }
+.crm-email-table td { vertical-align: middle; }
+.crm-email-table td:first-child { white-space: normal; min-width: 260px; }
+.crm-email-table td:first-child .crm-chip { margin-left: 6px; }
+.crm-email-table select { min-width: 180px; min-height: 36px; }
+.crm-help { display: block; margin-top: 3px; color: #59665f; font-size: 12px; line-height: 1.4; }
+.crm-email-table tr.is-changed td { background: #fffaf0; }

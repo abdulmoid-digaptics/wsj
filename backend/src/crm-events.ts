@@ -37,3 +37,44 @@ export const CRM_SITE_VALUES: Record<string, {label: string; value: () => string
   'site.address': {label: 'Business address', value: () => '1S280 Summit Ave, Unit E2 Suite 1, Oakbrook Terrace, IL 60181'},
   'site.location': {label: 'Location name', value: () => 'Oakbrook Terrace, IL'},
 };
+
+/* ───────────── Customer emails that GoHighLevel can send instead of the website ───────────── */
+
+export type CrmEmailInfo = {template: string; label: string; help: string; group: string; critical?: boolean; isNew?: boolean};
+/**
+ * One event per customer email. The website still decides when an email is due and renders the exact
+ * wording; the webhook carries subject, text, branded HTML, the action link and the structured details.
+ * critical = sign-in/security emails: they can never be switched off and fall back to the website.
+ * isNew = emails the website did not send before: they start switched off.
+ */
+export const CRM_EMAIL_EVENTS = {
+  'email.account_setup': {template: 'account_setup', group: 'Account', critical: true, label: 'Email: Account setup (set your password)', help: 'After a first card purchase: link to choose a password and activate the account (works once, 24 hours).'},
+  'email.login_link': {template: 'login_link', group: 'Account', critical: true, label: 'Email: Sign-in link', help: 'Passwordless sign-in link the customer asked for (works once, 15 minutes).'},
+  'email.password_reset': {template: 'password_reset', group: 'Account', critical: true, label: 'Email: Forgot password', help: 'Link to choose a new password (works once, 30 minutes).'},
+  'email.password_changed': {template: 'password_changed', group: 'Account', label: 'Email: Password changed', help: 'Security notice after the password was changed.'},
+  'email.email_change_verify': {template: 'email_change_verify', group: 'Account', critical: true, label: 'Email: Confirm new email address', help: 'Sent to the NEW address with a confirmation link (works once, 60 minutes).'},
+  'email.email_change_notice': {template: 'email_change_notice', group: 'Account', label: 'Email: Email change requested', help: 'Security notice to the CURRENT address that a change was requested.'},
+  'email.email_changed': {template: 'email_changed', group: 'Account', label: 'Email: Email address changed', help: 'Security notice after the sign-in email was changed.'},
+  'email.claim_available': {template: 'claim_available', group: 'Account', label: 'Email: Purchase waiting for your account', help: 'Someone bought with an existing account email without signing in; asks them to claim it.'},
+  'email.card_missing': {template: 'card_missing', group: 'Billing', label: 'Email: Add a payment card', help: 'The account has no saved card, so renewals cannot be collected.'},
+  'email.purchase_receipt': {template: 'purchase_receipt', group: 'Billing', label: 'Email: Purchase receipt', help: 'Receipt after a paid order, with items and amounts.'},
+  'email.payment_failed': {template: 'payment_failed', group: 'Billing', label: 'Email: Payment failed', help: 'A subscription or invoice payment did not go through.'},
+  'email.plan_change': {template: 'plan_change', group: 'Billing', label: 'Email: Plan changed', help: 'Confirms an upgrade, downgrade or scheduled plan change.'},
+  'email.cancellation_scheduled': {template: 'cancellation_scheduled', group: 'Billing', label: 'Email: Subscription will not renew', help: 'Cancellation scheduled; access continues until the period ends.'},
+  'email.cancellation_withdrawn': {template: 'cancellation_withdrawn', group: 'Billing', label: 'Email: Cancellation withdrawn', help: 'The scheduled cancellation was undone; it renews as usual.'},
+  'email.renewal_reminder': {template: 'renewal_reminder', group: 'Billing', label: 'Email: Renewal reminder', help: '7 days before a yearly and 3 days before a monthly renewal (customers can turn it off).'},
+  'email.invoice_due': {template: 'invoice_due', group: 'Billing', isNew: true, label: 'Email: New invoice to pay', help: 'A Stripe invoice that must be paid by link (not auto-charged) was issued. Includes the pay link and PDF.'},
+  'email.invoice_reminder': {template: 'invoice_reminder', group: 'Billing', isNew: true, label: 'Email: Invoice reminder', help: 'Unpaid invoice with a due date: 3 days before, on the due date, and 3 days overdue (stage is in reminder_stage).'},
+  'email.booking_reminder': {template: 'booking_reminder', group: 'Bookings', label: 'Email: Booking reminder', help: 'About a day before a paid, scheduled booking (customers can turn it off).'},
+  'email.inquiry_received': {template: 'inquiry_received', group: 'Contact', label: 'Email: We received your message', help: 'Acknowledgement after the website contact form (once per address per day).'},
+  'email.support_reply': {template: 'support_reply', group: 'Contact', label: 'Email: Support reply', help: 'A team member answered a support request in admin.'},
+  'email.newsletter_confirm': {template: 'newsletter_confirm', group: 'Contact', label: 'Email: Confirm newsletter sign-up', help: 'Double opt-in link after a newsletter sign-up (expires in 7 days).'},
+} as const satisfies Record<string, CrmEmailInfo>;
+export type CrmEmailEvent = keyof typeof CRM_EMAIL_EVENTS;
+export const EMAIL_TEMPLATES = Object.fromEntries(Object.entries(CRM_EMAIL_EVENTS).map(([event, info]) => [info.template, event])) as Record<string, CrmEmailEvent>;
+
+Object.assign(CRM_FIELD_INFO, {
+  email_type: 'Which website email this is, e.g. password_reset', to_email: 'Address the email must go to', email_subject: 'Subject line written by the website', email_text: 'Full email text written by the website (plain text)', email_html: 'Full email in the website’s branded HTML design (use as the email body)', action_url: 'Main link in the email (sign-in, reset, pay, confirm…)', action_label: 'Short name of the main link', link_expires: 'How long the main link works',
+  service_name: 'Booked service', when: 'Date and time of the booking', duration: 'Booking length', date: 'Date shown in the email', last_access: 'Last day of access', summary: 'Summary of the change', new_email_masked: 'New email address (partly hidden)', author_name: 'Team member who replied',
+  invoice_number: 'Invoice number', invoice_pdf_url: 'Link to the invoice PDF', due_date: 'Invoice due date', reminder_stage: 'before_due, due_today or overdue', days_until_due: 'Days until due (negative when overdue)',
+});

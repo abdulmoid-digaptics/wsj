@@ -18,6 +18,7 @@ import {frontendOrigins} from './origins';
 import {TOKEN_TTL_MS, newToken, type TokenPurpose} from './account-core';
 import {brandedHtml} from './email-layout';
 import {logEvent} from './redact';
+import {routeOutboxEmail} from './crm-email';
 
 export interface OutgoingMail {
   to: string;
@@ -151,7 +152,10 @@ export type MailTemplate =
   | 'support_reply'
   | 'newsletter_confirm'
   | 'booking_reminder'
-  | 'renewal_reminder';
+  | 'renewal_reminder'
+  | 'inquiry_received'
+  | 'invoice_due'
+  | 'invoice_reminder';
 
 const SIGN_OFF = '\n\nWorkspace Junction\n(773) 986-1908 · grow@workspacejunction.com';
 const str = (value: unknown, max = 200) => String(value ?? '').replace(/[\r\n]+/g, ' ').slice(0, max);
@@ -250,6 +254,17 @@ async function renderMailBody(db: TokenDb, row: {customerId: string | null; temp
       return {subject: 'Reminder: ' + str(p.serviceName, 120) + ' is coming up', text: hello + 'This is a friendly reminder of your booking at Workspace Junction.\n\nWhat: ' + str(p.serviceName, 160) + '\nWhen: ' + str(p.when, 120) + (p.duration ? '\nDuration: ' + str(p.duration, 40) : '') + '\nWhere: 1S280 Summit Ave Unit E2 Suite 1, Oakbrook Terrace, IL 60181\n\nPlease arrive a few minutes early. Need to change or cancel? Reply to this email or call (773) 986-1908.\n\nView my bookings: ' + origin + '/account/bookings/\n\nYou can turn booking reminders off under Profile in your account.' + SIGN_OFF};
     case 'renewal_reminder':
       return {subject: 'Your ' + str(p.planName, 120) + ' renews on ' + str(p.date, 60), text: hello + 'A quick heads-up: your Workspace Junction plan renews automatically.\n\nPlan: ' + str(p.planName, 160) + '\nRenews on: ' + str(p.date, 60) + '\nAmount: ' + str(p.amount, 40) + ' per ' + (p.interval === 'year' ? 'year' : 'month') + '\n\nNo action is needed if you want to keep it. To change or stop it, visit your subscriptions before the renewal date.\n\nView my subscriptions: ' + origin + '/account/subscriptions/\n\nYou can turn renewal reminders off under Profile in your account.' + SIGN_OFF};
+    case 'inquiry_received':
+      /* Same wording the contact form has always sent; never echoes the visitor's message. */
+      return {subject: 'We received your message', text: 'Hello ' + str(p.name, 80) + ',\n\nThank you for contacting Workspace Junction. Our team has your message about ' + str(p.service || 'your enquiry', 80) + ' and will reply within 1-2 business days.\n\nNeed something sooner? Call us at (773) 986-1908.\n\nExplore our spaces: ' + (origin || 'https://workspacejunction.com') + '/'};
+    case 'invoice_due':
+      return {subject: 'Invoice ' + str(p.number || '', 60) + ' from Workspace Junction', text: hello + 'A new invoice is ready.\n\nInvoice: ' + str(p.number || '', 60) + '\nAmount due: ' + money(p.amountDue, p.currency) + (p.dueDate ? '\nDue date: ' + str(p.dueDate, 60) : '') + '\n\nPay online: ' + str(p.hostedUrl, 500) + (p.pdfUrl ? '\nDownload the PDF: ' + str(p.pdfUrl, 500) : '') + '\n\nQuestions about this invoice? Reply to this email or call (773) 986-1908.' + SIGN_OFF};
+    case 'invoice_reminder': {
+      const lead: Record<string, string> = {before_due: 'A friendly reminder that invoice ' + str(p.number || '', 60) + ' for ' + money(p.amountDue, p.currency) + ' is due on ' + str(p.dueDate, 60) + '.', due_today: 'Invoice ' + str(p.number || '', 60) + ' for ' + money(p.amountDue, p.currency) + ' is due today.', overdue: 'Invoice ' + str(p.number || '', 60) + ' for ' + money(p.amountDue, p.currency) + ' was due on ' + str(p.dueDate, 60) + ' and is still unpaid.'};
+      const subjects: Record<string, string> = {before_due: 'Reminder: invoice ' + str(p.number || '', 60) + ' is due on ' + str(p.dueDate, 60), due_today: 'Invoice ' + str(p.number || '', 60) + ' is due today', overdue: 'Invoice ' + str(p.number || '', 60) + ' is overdue'};
+      const stage = str(p.stage, 20);
+      return {subject: subjects[stage] || subjects.before_due, text: hello + (lead[stage] || lead.before_due) + '\n\nPay online: ' + str(p.hostedUrl, 500) + (p.pdfUrl ? '\nDownload the PDF: ' + str(p.pdfUrl, 500) : '') + '\n\nIf you have already paid, thank you, and please ignore this email. Questions? Reply to this email or call (773) 986-1908.' + SIGN_OFF};
+    }
     case 'card_missing':
       return {subject: 'Add a payment card to your account', text: hello + 'Your Workspace Junction account no longer has a saved payment card. Anything you have already paid for is unaffected, but renewals cannot be collected.\n\nAdd a card here: ' + origin + '/account/payment-methods/' + SIGN_OFF};
     default:
@@ -338,8 +353,11 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
       const attempts = row.attempts + 1;
       try {
         const rendered = await renderMail(this.db, row);
-        await this.mail.deliver({to: row.toEmail, ...rendered});
+        /* Customer emails can be delivered by GoHighLevel instead (Admin → CRM webhooks → Emails). */
+        const route = rendered.audience === 'customer' ? await routeOutboxEmail(this.db, row, rendered) : {sendSite: true, note: 'SITE'};
+        if (route.sendSite) await this.mail.deliver({to: row.toEmail, ...rendered});
         await this.db.emailOutbox.update({where: {id: row.id}, data: {status: 'SENT', sentAt: new Date(), lockedUntil: null, lastError: null}});
+        if (route.note !== 'SITE') logEvent('info', 'email.routed', {outboxId: row.id, template: row.template, route: route.note});
         sent += 1;
       } catch (error) {
         /* Permanent failures (bad address, mailbox rejected) stop at once; others back off and retry. */

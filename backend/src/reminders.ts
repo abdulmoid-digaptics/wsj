@@ -11,6 +11,7 @@ import {OutboxService} from './mail';
 import {logEvent} from './redact';
 import {NotificationService} from './notifications';
 import {bookingWallTime} from './booking-time';
+import {emailEnabled} from './crm-email';
 
 const VENUE_TZ = 'America/Chicago';
 const fmtWhen = (d: Date) => new Intl.DateTimeFormat('en-US', {timeZone: VENUE_TZ, weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'}).format(d);
@@ -75,7 +76,7 @@ export class ReminderService implements OnModuleInit, OnModuleDestroy {
   }
 
   async run(now = new Date()) {
-    return {bookings: await this.bookingReminders(now), renewals: await this.renewalReminders(now)};
+    return {bookings: await this.bookingReminders(now), renewals: await this.renewalReminders(now), invoices: await this.invoiceReminders(now)};
   }
 
   /** Paid orders with a scheduled start between 1 and 26 hours from now. */
@@ -92,6 +93,33 @@ export class ReminderService implements OnModuleInit, OnModuleDestroy {
       const item = await this.db.orderItem.findFirst({where: {orderId: r.orderId, metadata: {path: ['slug'], equals: r.planSlug}}, select: {description: true, quantity: true, metadata: true}});
       const hours = (item?.metadata as {billingUnit?: string} | null)?.billingUnit === 'PER_HOUR' ? item?.quantity : undefined;
       const res = await this.outbox.enqueue({customerId: customer.id, to: customer.email, template: 'booking_reminder', payload: {name: customer.name, serviceName: item?.description || 'your booking', when: fmtWhen(r.startAt), ...(hours ? {duration: hours + ' hour' + (hours === 1 ? '' : 's')} : {})}, dedupeKey: 'booking-reminder:' + r.orderId + ':' + r.startAt.toISOString()});
+      if (res?.created) queued++;
+    }
+    return queued;
+  }
+
+  /**
+   * Unpaid invoices with a due date: 3 days before (before_due), on the day (due_today) and 3 days
+   * after (overdue), each once. Calendar days are counted in the venue's time zone. Off until switched
+   * on in Admin → CRM webhooks → Emails.
+   */
+  async invoiceReminders(now = new Date()) {
+    if (!(await emailEnabled(this.db, 'invoice_reminder').catch(() => false))) return 0;
+    const invoices = await this.db.invoice.findMany({
+      where: {status: 'open', customerId: {not: null}, dueDate: {gte: new Date(now.getTime() - 10 * 86400000), lte: new Date(now.getTime() + 4 * 86400000)}},
+      select: {id: true, stripeInvoiceId: true, customerId: true, number: true, amountDue: true, amountPaid: true, amountRemaining: true, currency: true, dueDate: true, hostedUrl: true, pdfUrl: true},
+    });
+    const dayKey = (d: Date) => new Intl.DateTimeFormat('sv-SE', {timeZone: VENUE_TZ, year: 'numeric', month: '2-digit', day: '2-digit'}).format(d);
+    let queued = 0;
+    for (const inv of invoices) {
+      const remaining = inv.amountRemaining > 0 ? inv.amountRemaining : inv.amountDue - inv.amountPaid;
+      if (!inv.dueDate || !inv.customerId || remaining <= 0 || !inv.hostedUrl) continue;
+      const days = Math.round((Date.parse(dayKey(inv.dueDate)) - Date.parse(dayKey(now))) / 86400000);
+      const stage = days >= 1 && days <= 3 ? 'before_due' : days === 0 ? 'due_today' : days <= -3 && days >= -10 ? 'overdue' : null;
+      if (!stage) continue;
+      const customer = await this.db.customer.findUnique({where: {id: inv.customerId}, select: {id: true, email: true, name: true, mergedIntoId: true}});
+      if (!customer || customer.mergedIntoId || !customer.email) continue;
+      const res = await this.outbox.enqueue({customerId: customer.id, to: customer.email, template: 'invoice_reminder', payload: {name: customer.name, number: inv.number ?? '', amountDue: remaining, currency: inv.currency, dueDate: fmtDay(inv.dueDate), hostedUrl: inv.hostedUrl, pdfUrl: inv.pdfUrl ?? '', invoiceId: inv.stripeInvoiceId, stage, daysUntilDue: days}, dedupeKey: 'invoice-reminder:' + inv.id + ':' + stage});
       if (res?.created) queued++;
     }
     return queued;

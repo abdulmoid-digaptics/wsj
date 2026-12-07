@@ -13,7 +13,10 @@ import './system-settings.css';
 import './crm-webhooks.css';
 
 type Field = {name: string; description: string; example: unknown};
-type EventInfo = {event: string; label: string; help: string; fields: Field[]};
+type EventInfo = {event: string; label: string; help: string; fields: Field[]; group?: string};
+type EmailMode = 'off' | 'site' | 'ghl' | 'both';
+type EmailRoute = {template: string; event: string; label: string; help: string; group: string; critical: boolean; isNew: boolean; mode: EmailMode; webhooks: Array<{id: string; name: string; enabled: boolean}>; sent30d: number; failed30d: number};
+const MODE_LABEL: Record<EmailMode, string> = {site: 'Website sends', ghl: 'GoHighLevel sends', both: 'Both (testing)', off: 'Off'};
 type Custom = {key: string; source: string; value?: string};
 type Header = {key: string; value: string; secret: boolean; saved?: boolean};
 type Cond = {field: string; op: string; value: string};
@@ -52,11 +55,14 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
   const [statusFilter, setStatusFilter] = useState('');
   const [editor, setEditor] = useState<{id: string | null; draft: Draft; original: string} | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Hook | null>(null);
+  const [tab, setTab] = useState<'webhooks' | 'emails'>('webhooks');
+  const [routes, setRoutes] = useState<EmailRoute[]>([]);
+  const [modeDraft, setModeDraft] = useState<Record<string, EmailMode>>({});
 
   const fail = useCallback((e: unknown) => { if (e instanceof ApiError && e.status === 401) onUnauthorized(); else toast.push({tone: 'error', text: msg(e), ms: 9000}); }, [onUnauthorized, toast]);
   const load = useCallback(async () => {
     setLoading(true); setError('');
-    try { setData(await request<Overview>('/admin/crm-webhooks')); }
+    try { const [o, r] = await Promise.all([request<Overview>('/admin/crm-webhooks'), request<EmailRoute[]>('/admin/crm-email-routes')]); setData(o); setRoutes(r); }
     catch (e) { if (e instanceof ApiError && e.status === 401) onUnauthorized(); else setError(msg(e)); }
     finally { setLoading(false); }
   }, [onUnauthorized]);
@@ -69,7 +75,13 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
     (!statusFilter || (statusFilter === 'on' ? h.enabled : statusFilter === 'off' ? !h.enabled : h.stats.failed7d > 0))), [data, q, eventFilter, statusFilter]);
   const totals = useMemo(() => (data?.webhooks || []).reduce((a, h) => ({on: a.on + (h.enabled ? 1 : 0), sent: a.sent + h.stats.sent7d, failed: a.failed + h.stats.failed7d}), {on: 0, sent: 0, failed: 0}), [data]);
 
-  const startNew = () => { const d = blank(); setEditor({id: null, draft: d, original: JSON.stringify(d)}); };
+  const startNew = (event?: string, name?: string) => { const d = {...blank(event), name: name ?? ''}; setEditor({id: null, draft: d, original: JSON.stringify(d)}); };
+  const modeChanges = Object.entries(modeDraft).filter(([t, m]) => routes.find(r => r.template === t)?.mode !== m);
+  async function saveModes() {
+    setBusy('modes');
+    try { setRoutes(await request<EmailRoute[]>('/admin/crm-email-routes', {method: 'PUT', body: JSON.stringify({routes: Object.fromEntries(modeChanges)})})); setModeDraft({}); toast.push({tone: 'success', text: 'Email settings saved. They apply to the next email sent.'}); }
+    catch (e) { fail(e); } finally { setBusy(''); }
+  }
   const startEdit = (h: Hook) => { const d = toDraft(h); setEditor({id: h.id, draft: d, original: JSON.stringify(d)}); };
 
   async function act(key: string, fn: () => Promise<unknown>, ok?: string) {
@@ -111,9 +123,31 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
       </div>
       <div className="crm-head-actions">
         <button className="adm-button adm-secondary" onClick={() => void load()} disabled={loading}><RefreshCw size={16} className={loading ? 'adm-spin' : ''}/>Refresh</button>
-        <button className="adm-button adm-primary" onClick={startNew}><Plus size={16}/>New webhook</button>
+        <button className="adm-button adm-primary" onClick={() => startNew()}><Plus size={16}/>New webhook</button>
       </div>
     </header>
+
+    <div className="crm-tabs" role="tablist" aria-label="CRM webhooks sections">
+      <button type="button" role="tab" aria-selected={tab === 'webhooks'} className={tab === 'webhooks' ? 'is-active' : ''} onClick={() => setTab('webhooks')}>Webhooks ({data.webhooks.length})</button>
+      <button type="button" role="tab" aria-selected={tab === 'emails'} className={tab === 'emails' ? 'is-active' : ''} onClick={() => setTab('emails')}>Customer emails ({routes.length})</button>
+    </div>
+
+    {tab === 'emails' && <section className="crm-emails" aria-label="Customer emails">
+      <div className="sys-alert crm-info-alert"><Webhook size={18}/><div><strong>Who sends each customer email</strong><p>The website always decides when an email is due and writes it (same wording, secure links). Choose <b>GoHighLevel sends</b> to have the email&rsquo;s GoHighLevel workflow deliver it instead. If GoHighLevel does not accept it, the website sends it automatically so nobody misses a sign-in link or receipt. Sign-in emails cannot be switched off. New email types start off.</p></div></div>
+      {['Account', 'Billing', 'Bookings', 'Contact'].map(group => <article key={group} className="sys-group crm-email-group"><h3>{group}</h3>
+        <div className="crm-table-wrap"><table className="crm-table crm-email-table"><thead><tr><th>Email</th><th>Who sends it</th><th>GoHighLevel workflow</th><th>Last 30 days</th></tr></thead><tbody>
+          {routes.filter(r => r.group === group).map(r => { const mode = modeDraft[r.template] ?? r.mode; const live = r.webhooks.filter(w => w.enabled); return <tr key={r.template} className={modeDraft[r.template] && modeDraft[r.template] !== r.mode ? 'is-changed' : ''}>
+            <td><strong>{r.label}</strong>{r.critical && <span className="crm-chip crm-warn">sign-in</span>}{r.isNew && <span className="crm-chip crm-test">new</span>}<small className="crm-help">{r.help}</small></td>
+            <td className="sys-input"><select aria-label={'Who sends ' + r.label} value={mode} onChange={e => setModeDraft(m => ({...m, [r.template]: e.target.value as EmailMode}))}>{(['site', 'ghl', 'both', 'off'] as EmailMode[]).map(m => <option key={m} value={m} disabled={m === 'off' && r.critical}>{MODE_LABEL[m]}</option>)}</select>
+              {mode !== 'site' && mode !== 'off' && !live.length && <small className="crm-err">No GoHighLevel webhook yet: the website keeps sending it.</small>}</td>
+            <td>{live.length ? live.map(w => <span key={w.id} className="crm-chip crm-ok">{w.name}</span>) : <button type="button" className="sys-link" onClick={() => startNew(r.event, 'GoHighLevel: Email – ' + r.label)}><Plus size={14}/>Create webhook</button>}</td>
+            <td>{r.sent30d} sent{r.failed30d ? ', ' + r.failed30d + ' failed' : ''}</td>
+          </tr>; })}
+        </tbody></table></div></article>)}
+      {modeChanges.length > 0 && <div className="sys-savebar" role="region" aria-label="Unsaved email settings"><span><strong>{modeChanges.length}</strong> unsaved change{modeChanges.length === 1 ? '' : 's'}</span><div><button className="adm-button adm-secondary" onClick={() => setModeDraft({})}>Discard</button><button className="adm-button adm-primary" disabled={busy === 'modes'} onClick={() => void saveModes()}>{busy === 'modes' ? <RefreshCw size={16} className="adm-spin"/> : <Save size={16}/>}Save email settings</button></div></div>}
+    </section>}
+
+    {tab === 'webhooks' && <>
 
     <div className="crm-summary">
       <div><strong>{data.webhooks.length}</strong><span>webhooks ({totals.on} on)</span></div>
@@ -127,7 +161,7 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
       <select aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="">Any status</option><option value="on">On</option><option value="off">Off</option><option value="failing">Failed this week</option></select>
     </div>
 
-    {list.length === 0 && <div className="sys-group crm-none"><p>{data.webhooks.length ? 'No webhooks match these filters.' : 'No webhooks yet.'}</p><button className="adm-button adm-primary" onClick={startNew}><Plus size={16}/>New webhook</button></div>}
+    {list.length === 0 && <div className="sys-group crm-none"><p>{data.webhooks.length ? 'No webhooks match these filters.' : 'No webhooks yet.'}</p><button className="adm-button adm-primary" onClick={() => startNew()}><Plus size={16}/>New webhook</button></div>}
 
     {list.map(h => {
       const ev = events.get(h.event), isOpen = open === h.id;
@@ -169,6 +203,8 @@ export default function CrmWebhooksPanel({onUnauthorized}: {onUnauthorized: () =
         </div>}
       </article>;
     })}
+
+    </>}
 
     <details className="sys-group crm-reference"><summary>Event reference: what each event sends</summary>
       {data.events.filter(e => e.event !== '*').map(e => <details key={e.event} className="crm-ref-event"><summary><strong>{e.label}</strong> <code>{e.event}</code> · {e.fields.length} fields</summary><p className="crm-note">{e.help}</p>
@@ -236,7 +272,11 @@ function Editor({data, state, setDraft, onClose, onSave, saving, onDelete, onUna
       </section>
 
       <section><h4>2. When to send</h4>
-        <label className="crm-lbl">Website event<select value={d.event} onChange={e => changeEvent(e.target.value)}>{data.events.map(e => <option key={e.event} value={e.event}>{e.label}{e.event !== '*' ? ' (' + e.event + ')' : ''}</option>)}</select></label>
+        <label className="crm-lbl">Website event or email<select value={d.event} onChange={e => changeEvent(e.target.value)}>
+          <optgroup label="Website events">{data.events.filter(e => e.group !== 'email').map(e => <option key={e.event} value={e.event}>{e.label}{e.event !== '*' ? ' (' + e.event + ')' : ''}</option>)}</optgroup>
+          <optgroup label="Customer emails (GoHighLevel sends them when set to in Customer emails)">{data.events.filter(e => e.group === 'email').map(e => <option key={e.event} value={e.event}>{e.label.replace(/^Email: /, '')} ({e.event})</option>)}</optgroup>
+        </select></label>
+        {ev.group === 'email' && <p className="crm-note">For an email, map <code>to_email</code> as the contact email and use <code>email_subject</code> and <code>email_html</code> (or <code>email_text</code>) in the GoHighLevel Send Email action.</p>}
         <p className="crm-note">{ev.help}</p>
         <div className="crm-sub"><strong>Conditions</strong> <small>(optional) Only send when…</small>
           {d.filters.length > 1 && <select className="crm-inline" aria-label="Match" value={d.filterMatch} onChange={e => set({filterMatch: e.target.value as 'all' | 'any'})}><option value="all">all conditions match</option><option value="any">any condition matches</option></select>}

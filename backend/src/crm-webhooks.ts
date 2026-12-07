@@ -19,8 +19,11 @@ import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import {AuthGuard, Db, Roles} from './core';
 import {logEvent} from './redact';
-import {CRM_EVENTS, CRM_FIELD_INFO, CRM_SITE_VALUES, type CrmEvent} from './crm-events';
-export {CRM_EVENTS, type CrmEvent};
+import {CRM_EMAIL_EVENTS, CRM_EVENTS, CRM_FIELD_INFO, CRM_SITE_VALUES, type CrmEmailEvent, type CrmEvent} from './crm-events';
+export {CRM_EVENTS, CRM_EMAIL_EVENTS, type CrmEvent, type CrmEmailEvent};
+export const isEmailEvent = (t: string): t is CrmEmailEvent => t in CRM_EMAIL_EVENTS;
+export const isTrigger = (t: string): t is CrmTrigger => t === '*' || t in CRM_EVENTS || t in CRM_EMAIL_EVENTS;
+export const triggerInfo = (t: string): {label: string; help: string} => t === '*' ? {label: 'Every event', help: 'All 12 website events (not emails).'} : (CRM_EVENTS as Record<string, {label: string; help: string}>)[t] ?? (CRM_EMAIL_EVENTS as Record<string, {label: string; help: string}>)[t] ?? {label: t, help: ''};
 export type CrmPayload = Record<string, string | number | boolean | null | undefined | string[]>;
 
 const KIND = 'private-crm-webhook';
@@ -43,7 +46,7 @@ export type CrmCustomValue = {key: string; source: string; value?: string};
 export type CrmHeader = {key: string; value: string; secret: boolean};
 export const CRM_FILTER_OPS = {equals: 'is', not_equals: 'is not', contains: 'contains', not_contains: 'does not contain', gt: 'is greater than', lt: 'is less than', empty: 'is empty', not_empty: 'is not empty'} as const;
 export type CrmFilter = {field: string; op: keyof typeof CRM_FILTER_OPS; value: string};
-export type CrmTrigger = CrmEvent | '*';
+export type CrmTrigger = CrmEvent | CrmEmailEvent | '*';
 export type CrmWebhook = {
   id: string; name: string; description: string; event: CrmTrigger; url: string; method: 'POST' | 'PUT' | 'PATCH';
   headers: CrmHeader[]; fieldMode: 'all' | 'selected'; fields: string[]; rename: Record<string, string>;
@@ -69,11 +72,11 @@ export function cleanPayload(data: CrmPayload): Record<string, string | number |
   return out;
 }
 
-export function envelope(event: CrmEvent, eventId: string, data: CrmPayload, occurredAt = new Date()) {
-  return {event, event_label: CRM_EVENTS[event].label, event_id: eventId, occurred_at: occurredAt.toISOString(), source: 'workspacejunction.com', ...cleanPayload(data)};
+export function envelope(event: CrmEvent | CrmEmailEvent, eventId: string, data: CrmPayload, occurredAt = new Date()) {
+  return {event, event_label: triggerInfo(event).label, event_id: eventId, occurred_at: occurredAt.toISOString(), source: 'workspacejunction.com', ...cleanPayload(data)};
 }
 
-export const crmEventId = (event: CrmEvent, dedupeKey: string) => createHash('sha256').update(event + '|' + dedupeKey).digest('hex').slice(0, 32);
+export const crmEventId = (event: CrmEvent | CrmEmailEvent, dedupeKey: string) => createHash('sha256').update(event + '|' + dedupeKey).digest('hex').slice(0, 32);
 
 /* ───────────── Fields, shaping and conditions ───────────── */
 
@@ -81,7 +84,7 @@ const ENVELOPE = ['event', 'event_label', 'event_id', 'occurred_at', 'source'];
 /** Fields an event sends (envelope + its payload). '*' = every field of every event. */
 export function crmEventFields(event: CrmTrigger): string[] {
   const events = event === '*' ? Object.keys(CRM_EVENTS) as CrmEvent[] : [event];
-  return [...new Set([...ENVELOPE, ...events.flatMap(e => Object.keys(sampleCrmPayload(e)).filter(k => k !== 'test'))])];
+  return [...new Set([...ENVELOPE, ...events.flatMap(e => Object.keys(samplePayload(e)).filter(k => k !== 'test'))])];
 }
 
 const asText = (v: unknown) => v === null || v === undefined ? '' : Array.isArray(v) ? v.join(', ') : String(v);
@@ -153,7 +156,7 @@ export function validateWebhook(input: unknown, existing: CrmWebhook | null, opt
   if (!opts.preview && (!name || name.length > 80)) throw new Error('Give the webhook a name (up to 80 characters).');
   const description = String(b.description ?? '').trim().slice(0, 300);
   const event = String(b.event ?? '') as CrmTrigger;
-  if (event !== '*' && !(event in CRM_EVENTS)) throw new Error('Choose the website event that triggers this webhook.');
+  if (!isTrigger(event)) throw new Error('Choose the website event or email that triggers this webhook.');
   const rawUrl = String(b.url ?? '').trim();
   const url = opts.preview && !rawUrl ? '' : checkUrl(rawUrl);
   const method = String(b.method ?? 'POST').toUpperCase();
@@ -292,10 +295,42 @@ async function deliverRow(db: Db, id: string, webhookId: string, event: string, 
  * Sends one website event to every enabled webhook listening to it. `build` runs only when at least
  * one webhook listens, so unused events cost nothing. Never throws.
  */
+const listens = (h: CrmWebhook, event: string) => h.enabled && (h.event === event || (h.event === '*' && event in CRM_EVENTS));
+
+/**
+ * Email path: sends to every matching webhook now and waits, so the caller knows whether GoHighLevel
+ * accepted the email. A retry of the same email reuses its delivery row with the freshly rendered body.
+ */
+export async function deliverCrmNow(db: Db, event: CrmEmailEvent, dedupeKey: string, data: CrmPayload): Promise<{hooks: number; delivered: number; skipped: number}> {
+  const hooks = (await crmWebhooks(db)).filter(h => listens(h, event));
+  const base = envelope(event, crmEventId(event, dedupeKey), data) as Record<string, unknown>;
+  let delivered = 0, skipped = 0;
+  for (const hook of hooks) {
+    if (!crmMatches(hook, base)) { skipped++; continue; }
+    const body = shapeBody(hook, base);
+    const id = createHash('sha256').update(hook.id + '|' + event + '|' + dedupeKey).digest('hex').slice(0, 32);
+    const existing = await db.content.findUnique({where: {kind_slug: {kind: KIND, slug: id}}});
+    if (existing) {
+      const c = existing.content as {status?: string; attempts?: number};
+      if (c.status === 'DELIVERED') { delivered++; continue; }
+      await db.content.update({where: {kind_slug: {kind: KIND, slug: id}}, data: {enabled: true, content: {...(existing.content as object), body} as object}});
+      await deliverRow(db, id, hook.id, event, body, Number(c.attempts || 0));
+    } else {
+      await db.content.create({data: {kind: KIND, slug: id, title: event, status: 'DRAFT', enabled: true, content: {event, webhookId: hook.id, body, attempts: 0, delivered: false, status: 'PENDING'} as object}});
+      await deliverRow(db, id, hook.id, event, body, 0);
+    }
+    const after = await db.content.findUnique({where: {kind_slug: {kind: KIND, slug: id}}});
+    if ((after?.content as {status?: string} | undefined)?.status === 'DELIVERED') delivered++;
+    /* The email outbox owns retries for emails: stop this row from being retried separately. */
+    else await db.content.update({where: {kind_slug: {kind: KIND, slug: id}}, data: {enabled: false}}).catch(() => undefined);
+  }
+  return {hooks: hooks.length, delivered, skipped};
+}
+
 export async function emitCrmWebhook(db: Db | undefined | null, event: CrmEvent, dedupeKey: string, build: () => Promise<CrmPayload | null> | CrmPayload | null): Promise<void> {
   try {
     if (!db || !dedupeKey) return;
-    const hooks = (await crmWebhooks(db)).filter(h => h.enabled && (h.event === event || h.event === '*'));
+    const hooks = (await crmWebhooks(db)).filter(h => listens(h, event));
     if (!hooks.length) return;
     const data = await build();
     if (!data) return;
@@ -384,8 +419,46 @@ export function sampleCrmPayload(event: CrmEvent): CrmPayload {
 
 /** Sample event for a webhook (its own event, or the chosen one for "every event"). */
 function sampleBase(hook: Pick<CrmWebhook, 'event'>, chosen?: string) {
-  const event = (hook.event !== '*' ? hook.event : chosen && chosen in CRM_EVENTS ? chosen : 'payment.succeeded') as CrmEvent;
-  return {event, base: envelope(event, 'test-' + randomUUID().replace(/-/g, '').slice(0, 12), sampleCrmPayload(event)) as Record<string, unknown>};
+  const event = (hook.event !== '*' ? hook.event : chosen && chosen in CRM_EVENTS ? chosen : 'payment.succeeded') as CrmEvent | CrmEmailEvent;
+  return {event, base: envelope(event, 'test-' + randomUUID().replace(/-/g, '').slice(0, 12), samplePayload(event)) as Record<string, unknown>};
+}
+
+/** Example data for any trigger. */
+export function samplePayload(event: CrmEvent | CrmEmailEvent): CrmPayload {
+  return isEmailEvent(event) ? sampleEmailPayload(event) : sampleCrmPayload(event);
+}
+
+/** Example email data: what a real email event carries (subject, text, HTML, link and details). */
+export function sampleEmailPayload(event: CrmEmailEvent): CrmPayload {
+  const t = CRM_EMAIL_EVENTS[event].template;
+  const site = 'https://workspacejunction.com';
+  const base: CrmPayload = {test: true, customer_id: 'test-customer-0001', email: 'webhook.test@workspacejunction.com', to_email: 'webhook.test@workspacejunction.com', full_name: 'Webhook Test', first_name: 'Webhook', last_name: 'Test', phone: '+16305550100', email_type: t, email_subject: 'Example: ' + CRM_EMAIL_EVENTS[event].label.replace(/^Email: /, ''), email_text: 'Hello Webhook Test,\n\nThis is example text. Real emails carry the exact wording the website writes.\n\nWorkspace Junction', email_html: '<!doctype html><html><body><p>Hello Webhook Test,</p><p>This is example text.</p></body></html>', action_url: site + '/account/', action_label: 'Open my account', link_expires: ''};
+  const order = {order_id: 'test-order-0001', amount: 199, currency: 'USD', recurring_amount: 199, recurring_interval: 'month', items: 'Virtual Office Plus', item_list: ['Virtual Office Plus']};
+  const invoice = {invoice_id: 'in_test_sample', invoice_number: 'WSJ-0001', amount_due: 199, currency: 'USD', due_date: 'January 5, 2027', invoice_url: 'https://invoice.stripe.com/i/test', invoice_pdf_url: 'https://pay.stripe.com/invoice/test/pdf', plan_name: 'Virtual Office Plus'};
+  const extra: Record<string, CrmPayload> = {
+    account_setup: {action_url: site + '/account/setup/?t=example', action_label: 'Set my password', link_expires: '24 hours'},
+    login_link: {action_url: site + '/login/link/?t=example', action_label: 'Sign in', link_expires: '15 minutes'},
+    password_reset: {action_url: site + '/reset-password/?t=example', action_label: 'Choose a new password', link_expires: '30 minutes'},
+    password_changed: {action_url: site + '/forgot-password/', action_label: 'Reset my password'},
+    email_change_verify: {action_url: site + '/account/email/?t=example', action_label: 'Confirm new email', link_expires: '60 minutes', new_email_masked: 'n•••@example.com'},
+    email_change_notice: {action_url: site + '/login/', action_label: 'Sign in', new_email_masked: 'n•••@example.com'},
+    email_changed: {new_email_masked: 'n•••@example.com'},
+    claim_available: {action_url: site + '/login/', action_label: 'Sign in'},
+    card_missing: {action_url: site + '/account/payment-methods/', action_label: 'Add a card'},
+    purchase_receipt: {...order, action_url: site + '/account/billing/', action_label: 'View billing'},
+    payment_failed: {plan_name: 'Virtual Office Plus', action_url: site + '/account/billing/', action_label: 'Update card'},
+    plan_change: {summary: 'Your plan changes from Virtual Office to Virtual Office Plus on January 5, 2027.', action_url: site + '/account/subscriptions/', action_label: 'View subscriptions'},
+    cancellation_scheduled: {plan_name: 'Virtual Office Plus', last_access: 'January 5, 2027', action_url: site + '/account/subscriptions/', action_label: 'View subscriptions'},
+    cancellation_withdrawn: {plan_name: 'Virtual Office Plus'},
+    renewal_reminder: {plan_name: 'Virtual Office Plus', date: 'January 5, 2027', amount: '$199.00', interval: 'month', action_url: site + '/account/subscriptions/', action_label: 'View subscriptions'},
+    invoice_due: {...invoice, action_url: 'https://invoice.stripe.com/i/test', action_label: 'Pay invoice'},
+    invoice_reminder: {...invoice, reminder_stage: 'before_due', days_until_due: 3, action_url: 'https://invoice.stripe.com/i/test', action_label: 'Pay invoice'},
+    booking_reminder: {service_name: 'Podcast Studio - Solo', when: 'Monday, January 5 at 10:00 AM CST', duration: '2 hours', action_url: site + '/account/bookings/', action_label: 'View my bookings'},
+    inquiry_received: {service: 'Virtual Office', inquiry_id: 'test-inquiry-0001', action_url: site + '/', action_label: 'Explore our spaces'},
+    support_reply: {subject: 'Question about my mailbox', message: 'Hi, your mail is ready for pickup.', author_name: 'Mariam', action_url: site + '/account/', action_label: 'Open my account'},
+    newsletter_confirm: {action_url: site + '/newsletter/confirm/?t=example', action_label: 'Confirm my subscription', link_expires: '7 days'},
+  };
+  return {...base, ...(extra[t] ?? {})};
 }
 
 /** Sends example data (marked test: true) to one webhook now and waits for the answer. Conditions are skipped. */
@@ -418,7 +491,11 @@ export async function crmOverview(db: Db) {
         const sample = envelope(event, 'example', sampleCrmPayload(event)) as Record<string, unknown>;
         return {event, label: CRM_EVENTS[event].label, help: CRM_EVENTS[event].help, fields: crmEventFields(event).map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: sample[name] ?? ''}))};
       }),
-      {event: '*', label: 'Every event', help: 'Sends all 12 website events to this webhook. The "event" field tells them apart.', fields: crmEventFields('*').map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: ''}))},
+      {event: '*', label: 'Every event', help: 'Sends all 12 website events to this webhook (not emails). The "event" field tells them apart.', fields: crmEventFields('*').map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: ''}))},
+      ...(Object.keys(CRM_EMAIL_EVENTS) as CrmEmailEvent[]).map(event => {
+        const sample = envelope(event, 'example', sampleEmailPayload(event)) as Record<string, unknown>;
+        return {event, group: 'email', label: CRM_EMAIL_EVENTS[event].label, help: CRM_EMAIL_EVENTS[event].help, fields: crmEventFields(event).map(name => ({name, description: CRM_FIELD_INFO[name] || '', example: sample[name] ?? ''}))};
+      }),
     ],
     webhooks: hooks.map(h => {
       const mine = rows.filter(r => (r.content as {webhookId?: string}).webhookId === h.id);

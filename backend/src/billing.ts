@@ -25,6 +25,7 @@ import {clearCatalogCache} from './catalog-cache';
 import {OutboxService, enqueueFinanceNotification, issueToken, tokenLink} from './mail';
 import {AccountLifecycle} from './account-cards';
 import {emitCrmWebhook, orderPayload, subscriptionPayload, customerPayload, dollars} from './crm-webhooks';
+import {emailEnabled} from './crm-email';
 import {InventoryError, ResourceInventory} from './resource-inventory';
 import {holdReservationsForCheckout} from './reservation-coordinator';
 import type {ReservationPolicyScope} from './reservation-policy-admin';
@@ -1282,7 +1283,19 @@ export class BillingWebhookService {
   }
 
   private async onInvoiceChanged(invoice: Stripe.Invoice) {
-    await this.billing.upsertInvoice(invoice);
+    const mirrored = await this.billing.upsertInvoice(invoice);
+    await this.queueInvoiceDue(invoice, mirrored).catch(() => console.error('[billing] invoice email could not be queued'));
+  }
+
+  /** "New invoice to pay" email for invoices paid by link (not auto-charged). Off until switched on in admin. */
+  private async queueInvoiceDue(invoice: Stripe.Invoice, mirrored: {customerId?: string | null} | null | undefined) {
+    const collection = (invoice as {collection_method?: string | null}).collection_method;
+    if (!invoice.id || invoice.status !== 'open' || collection !== 'send_invoice' || !(invoice.amount_due > 0) || !mirrored?.customerId) return;
+    if (!(await emailEnabled(this.db, 'invoice_due'))) return;
+    const customer = await this.db.customer.findUnique({where: {id: mirrored.customerId}, select: {id: true, email: true, name: true, mergedIntoId: true}});
+    if (!customer?.email || customer.mergedIntoId) return;
+    const due = invoice.due_date ? new Intl.DateTimeFormat('en-US', {timeZone: 'America/Chicago', month: 'long', day: 'numeric', year: 'numeric'}).format(new Date(invoice.due_date * 1000)) : '';
+    await this.billing['outbox']?.enqueue({customerId: customer.id, to: customer.email, template: 'invoice_due', payload: {name: customer.name, number: invoice.number ?? '', amountDue: invoice.amount_due, currency: invoice.currency, dueDate: due, hostedUrl: invoice.hosted_invoice_url ?? '', pdfUrl: invoice.invoice_pdf ?? '', invoiceId: invoice.id}, dedupeKey: 'invoice-due:' + invoice.id});
   }
 
   /**

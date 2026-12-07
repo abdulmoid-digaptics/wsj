@@ -321,8 +321,8 @@ export async function deliverCrmNow(db: Db, event: CrmEmailEvent, dedupeKey: str
     }
     const after = await db.content.findUnique({where: {kind_slug: {kind: KIND, slug: id}}});
     if ((after?.content as {status?: string} | undefined)?.status === 'DELIVERED') delivered++;
-    /* The email outbox owns retries for emails: stop this row from being retried separately. */
-    else await db.content.update({where: {kind_slug: {kind: KIND, slug: id}}, data: {enabled: false}}).catch(() => undefined);
+    /* The email outbox owns retries for emails (and the website sends it meanwhile): never retry this row here. */
+    else if (after) await db.content.update({where: {kind_slug: {kind: KIND, slug: id}}, data: {content: {...(after.content as object), status: 'FALLBACK'} as object}}).catch(() => undefined);
   }
   return {hooks: hooks.length, delivered, skipped};
 }
@@ -582,10 +582,14 @@ export class CrmWebhookWorker implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
   async sweep(now = Date.now()) {
     if (now - this.lastPrune > 3600000) { this.lastPrune = now; try { await this.db.content.deleteMany({where: {kind: KIND, createdAt: {lt: new Date(now - RETENTION_MS)}}}); } catch { /* next hour */ } }
-    const rows = await this.db.content.findMany({where: {kind: KIND, enabled: true, createdAt: {gte: new Date(now - RETRY_WINDOW_MS)}}, orderBy: {createdAt: 'asc'}, take: 25});
+    /* Selected by delivery status. (The content table's "enabled" column is rewritten by a DB trigger from
+       metadata, so it must never be used as a retry flag.) */
+    const rows = await this.db.content.findMany({where: {kind: KIND, createdAt: {gte: new Date(now - RETRY_WINDOW_MS)}, OR: [{content: {path: ['status'], equals: 'RETRYING'}}, {content: {path: ['status'], equals: 'PENDING'}}]}, orderBy: {createdAt: 'asc'}, take: 25});
     for (const row of rows) {
-      const c = row.content as {event?: string; webhookId?: string; body?: object; attempts?: number; lastAttemptAt?: string};
-      if (!c?.event || !c.body || !c.webhookId) continue;
+      const c = row.content as {event?: string; webhookId?: string; body?: object; attempts?: number; lastAttemptAt?: string; status?: string};
+      if (!c?.event || !c.body || !c.webhookId || (c.status !== 'RETRYING' && c.status !== 'PENDING')) continue;
+      /* A PENDING row is normally being delivered right now; only pick it up if it was abandoned. */
+      if (c.status === 'PENDING' && now - row.createdAt.getTime() < 5 * 60000) continue;
       const attempts = Number(c.attempts || 0);
       const last = c.lastAttemptAt ? Date.parse(c.lastAttemptAt) : row.createdAt.getTime();
       if (attempts > 0 && now - last < Math.min(6 * 3600000, 60000 * 2 ** attempts)) continue;

@@ -35,7 +35,7 @@ const msg = (e: unknown) => e instanceof Error ? e.message : 'Something went wro
 const when = (v: string | null | undefined) => v ? new Date(v).toLocaleString(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : 'never';
 const show = (v: unknown) => v === '' || v === null || v === undefined ? '—' : Array.isArray(v) ? v.join(', ') : String(v);
 const host = (u: string) => { try { return new URL(u).host; } catch { return u || 'no URL'; } };
-const STATUS: Record<string, {label: string; cls: string}> = {DELIVERED: {label: 'Delivered', cls: 'crm-ok'}, RETRYING: {label: 'Retrying', cls: 'crm-warn'}, PENDING: {label: 'Sending', cls: 'crm-warn'}, DEAD: {label: 'Failed', cls: 'crm-bad'}};
+const STATUS: Record<string, {label: string; cls: string}> = {DELIVERED: {label: 'Delivered', cls: 'crm-ok'}, RETRYING: {label: 'Retrying', cls: 'crm-warn'}, PENDING: {label: 'Sending', cls: 'crm-warn'}, DEAD: {label: 'Failed', cls: 'crm-bad'}, FALLBACK: {label: 'Not accepted: website sent the email', cls: 'crm-warn'}};
 const ERRORS: Record<string, string> = {WEBHOOK_DELETED: 'Webhook was deleted', WEBHOOK_OFF: 'Webhook was switched off', BLOCKED_ADDRESS: 'URL points to a private address', TIMEOUT: 'No answer within 10 seconds'};
 const NO_VALUE = new Set(['empty', 'not_empty']);
 const blank = (event = 'payment.succeeded'): Draft => ({name: '', description: '', event, url: '', method: 'POST', headers: [], fieldMode: 'all', fields: [], rename: {}, custom: [], filters: [], filterMatch: 'all', enabled: true});

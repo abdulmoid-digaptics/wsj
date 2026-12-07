@@ -154,3 +154,16 @@ test('every event has a sample payload and every field is described', () => {
     for (const k of Object.keys(envelope(event, 'x', sample))) assert.ok(k === 'test' || CRM_FIELD_INFO[k], event + ': ' + k + ' has no description');
   }
 });
+
+test('delivered webhooks are never sent again by the retry worker', async () => {
+  const db = fakeDb(); const f = stubFetch();
+  try {
+    await addHook(db, {event: 'payment.succeeded', url: 'https://a.example.com/1'});
+    await emitCrmWebhook(db, 'payment.succeeded', 'order:42', () => ({email: 'a@b.co'}));
+    await settle();
+    assert.equal(f.calls.length, 1);
+    const worker = new CrmWebhookWorker(db);
+    for (const h of [0.5, 2, 6, 12, 30]) await worker.sweep(Date.now() + h * 3600000);
+    assert.equal(f.calls.length, 1);
+  } finally { f.restore(); }
+});

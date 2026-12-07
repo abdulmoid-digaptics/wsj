@@ -74,7 +74,7 @@ import {
 /* ── Catalog shapes, as served by the public API ── */
 export type BillingUnit = 'ONE_TIME' | 'PER_HOUR' | 'PER_DAY' | 'PER_MONTH' | 'PER_YEAR' | 'PER_SESSION' | 'PER_ITEM' | 'PER_SETUP' | 'PER_BOOKING' | 'PER_PODCAST' | 'PER_CLIP' | 'CUSTOM';
 type QuantityBasis = 'FLAT' | 'QUANTITY' | 'HOURS' | 'DAYS';
-type FlowStep = 'service' | 'plan' | 'amenities' | 'extras' | 'schedule' | 'days' | 'circle' | 'checkout';
+type FlowStep = 'service' | 'plan' | 'amenities' | 'extras' | 'schedule' | 'days' | 'start' | 'circle' | 'checkout';
 
 export interface CatalogAmenity {
   slug: string;
@@ -118,6 +118,8 @@ export interface CatalogPlan {
   interval: 'MONTH' | 'YEAR' | null;
   intervalDescription: string;
   requiresSchedule: boolean;
+  /** Dedicated desk: pick the start date (date only). */
+  requiresStartDate?: boolean;
   durationMinutes: number | null;
   durationDays: number | null;
   minQuantity: number;
@@ -644,13 +646,14 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
     if (!list.includes('service')) list.unshift('service');
     if (!list.includes('checkout')) list.push('checkout');
     if (cowork && !list.includes('days')) list.splice(list.includes('circle') ? list.indexOf('circle') : list.indexOf('checkout'), 0, 'days');
+    if (plan?.requiresStartDate && !list.includes('start')) list.splice(list.includes('circle') ? list.indexOf('circle') : list.indexOf('checkout'), 0, 'start');
     return pay ? [...list, 'pay'] : list;
   }, [detail, amenities.length, availableAddOns.length, plan, pay, cowork]);
 
   /* While a payment session is open the dialog stays on the payment step. */
   const stepIndex = pay ? steps.length - 1 : Math.min(s.stepIndex, steps.length - 1);
   const step = steps[stepIndex];
-  const STEP_TITLES: Record<string, string> = {service: 'Choose a service', plan: 'Select your package', amenities: "What's included", extras: 'Optional extras', schedule: 'Pick a date & time', days: cowork?.mode === 'CONSECUTIVE' ? 'Choose your start date' : cowork && cowork.count > 1 ? `Choose your ${cowork.count} coworking days` : 'Choose your coworking day', circle: 'Choose your Circle', checkout: 'Review & pay', pay: 'Secure payment'};
+  const STEP_TITLES: Record<string, string> = {service: 'Choose a service', plan: 'Select your package', amenities: "What's included", extras: 'Optional extras', schedule: 'Pick a date & time', days: cowork?.mode === 'CONSECUTIVE' ? 'Choose your start date' : cowork && cowork.count > 1 ? `Choose your ${cowork.count} coworking days` : 'Choose your coworking day', start: 'Choose your start date', circle: 'Choose your Circle', checkout: 'Review & pay', pay: 'Secure payment'};
   const STEP_HINTS: Record<string, string> = {
     service: 'Pick what you need. Every service below is live from our catalog.',
     plan: 'Prices are set by us, confirmed by our server, and never change in your browser.',
@@ -658,11 +661,12 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
     extras: 'Optional extras you can add to this purchase.',
     schedule: 'Choose when you would like the space. Times are Central.',
     days: cowork?.mode === 'CONSECUTIVE' ? 'Your access runs 30 days in a row from this date.' : 'Pick the days you want to come in. You can change a day later from your account if another day is free.',
+    start: 'Pick the day your desk starts. You can change it from your account before that day.',
     circle: 'Your membership includes one professional Circle.',
     checkout: 'Check the details, then pay securely with Stripe.',
     pay: 'Card details go straight to Stripe. We never see or store them.',
   };
-  const STEP_LABELS: Record<string, string> = {service: 'Service', plan: 'Package', amenities: 'Included', extras: 'Extras', schedule: 'Date & Time', days: 'Days', circle: 'Circle', checkout: 'Review', pay: 'Payment'};
+  const STEP_LABELS: Record<string, string> = {service: 'Service', plan: 'Package', amenities: 'Included', extras: 'Extras', schedule: 'Date & Time', days: 'Days', start: 'Start date', circle: 'Circle', checkout: 'Review', pay: 'Payment'};
 
   useEffect(() => {
     titleRef.current?.focus({preventScroll: true});
@@ -767,6 +771,7 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
     if (step === 'service') return Boolean(s.serviceSlug) || catalogError;
     if (step === 'plan') return Boolean(s.planSlug) || catalogError || (detail?.plans.length ?? 0) === 0;
     if (step === 'schedule') return Boolean(s.date && s.time);
+    if (step === 'start') return Boolean(s.date);
     if (step === 'days') return cowork ? s.days.length === (cowork.mode === 'FLEX' ? cowork.count : 1) : true;
     if (step === 'circle') return Boolean(s.circle);
     return true;
@@ -806,6 +811,10 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
       dispatch({t: 'ERROR', v: cowork.mode === 'FLEX' ? `Please go back and choose your ${cowork.count} day${cowork.count === 1 ? '' : 's'}.` : 'Please go back and choose your start date.'});
       return;
     }
+    if (plan?.requiresStartDate && !/^\d{4}-\d{2}-\d{2}$/.test(s.date)) {
+      dispatch({t: 'ERROR', v: 'Please go back and choose the date your desk starts.'});
+      return;
+    }
     submittingRef.current = true;
     dispatch({t: 'SUBMITTING'});
 
@@ -842,6 +851,7 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
           ...(s.phone.trim() ? {customerPhone: s.phone.trim()} : {}),
           ...(startAt ? {startAt} : {}),
           ...(cowork && s.days.length ? {accessDays: s.days} : {}),
+          ...(plan?.requiresStartDate && s.date ? {startDate: s.date} : {}),
           ...(s.circle.trim() ? {membershipCircle: s.circle.trim()} : {}),
           ...(s.notes.trim() ? {notes: s.notes.trim()} : {}),
           ...(recurringPlan ? {acceptRecurringTerms: true} : {}),
@@ -1235,6 +1245,25 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
                 </>
               )}
 
+              {step === 'start' && plan?.requiresStartDate && (
+                <>
+                  <CalendarPicker
+                    selected={s.date}
+                    serviceSlug={detail?.slug}
+                    onChange={v => {
+                      dispatch({t: 'SET_FIELD', k: 'date', v});
+                      setQuote(null);
+                    }}
+                  />
+                  {s.date ? (
+                    <div className="bk-plan-fallback-note" style={{marginTop: 12, padding: '10px 14px', background: 'var(--bk-sand)', borderRadius: 5}}>
+                      <strong>Your desk starts {s.date}</strong>
+                      {plan.durationDays ? <> and is reserved for {plan.durationDays} days, until {new Date(Date.parse(s.date + 'T00:00:00Z') + (plan.durationDays - 1) * 86400000).toISOString().slice(0, 10)}.</> : '.'}
+                    </div>
+                  ) : null}
+                </>
+              )}
+
               {step === 'schedule' && (
                 <>
                   {advanceLeadDays(detail?.slug) > 0 && <p className="bk-fallback-banner" role="note">{ADVANCE_BOOKING_MESSAGE}</p>}
@@ -1393,6 +1422,12 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
                         <span>+{money(addOn.unitAmountCents * addOnUnits(addOn), addOn.currency)}</span>
                       </div>
                     ))}
+                    {plan?.requiresStartDate && s.date && (
+                      <div className="bk-summary-row">
+                        <span>Desk starts</span>
+                        <span>{s.date}{plan.durationDays ? ' (' + plan.durationDays + ' days, until ' + new Date(Date.parse(s.date + 'T00:00:00Z') + (plan.durationDays - 1) * 86400000).toISOString().slice(0, 10) + ')' : ''}</span>
+                      </div>
+                    )}
                     {plan?.requiresSchedule && s.date && (
                       <div className="bk-summary-row">
                         <span>Reserved</span>

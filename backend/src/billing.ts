@@ -24,7 +24,9 @@ import {frontendOrigins} from './origins';
 import {clearCatalogCache} from './catalog-cache';
 import {OutboxService, enqueueFinanceNotification, issueToken, tokenLink} from './mail';
 import {AccountLifecycle} from './account-cards';
-import {emitCrmWebhook, orderPayload, subscriptionPayload, customerPayload, dollars} from './crm-webhooks';
+import {emitCrmWebhook, emitBookingConfirmed, orderPayload, subscriptionPayload, customerPayload, dollars} from './crm-webhooks';
+import {requiresStartDate} from './catalog-core';
+import {deskWindow, validateDeskStart} from './desk-start';
 import {emailEnabled} from './crm-email';
 import {InventoryError, ResourceInventory} from './resource-inventory';
 import {holdReservationsForCheckout} from './reservation-coordinator';
@@ -113,6 +115,8 @@ export class CheckoutDto {
   @IsArray() @ValidateNested({each: true}) @Type(() => CheckoutItemDto) items!: CheckoutItemDto[];
   /** Coworking packs: every chosen day (YYYY-MM-DD), or the Platinum start date. Validated server-side. */
   @IsOptional() @IsArray() @ArrayMaxSize(31) @IsString({each: true}) accessDays?: string[];
+  /** Dedicated desk: the day the desk starts (YYYY-MM-DD). Validated server-side. */
+  @IsOptional() @IsString() @MaxLength(10) startDate?: string;
   /** Only chooses among locations that already have an enabled reservation policy. */
   @IsOptional() @IsString() @MaxLength(100) locationId?: string;
   @IsOptional() @IsString() @MaxLength(100) couponCode?: string;
@@ -463,6 +467,16 @@ export class BillingService {
     const coworkSelection = coworkLine && coworkCfg ? validateSelection(dto.accessDays, allowanceFor(((coworkLine.metadata ?? {}) as {catalogPlan?: {includedCredits?: unknown}}).catalogPlan!.includedCredits)!, coworkCfg, coworkLine.slug) : null;
     if (!coworkLine && dto.accessDays?.length) throw new BadRequestException('This package does not take coworking days.');
 
+    /* Dedicated desk: the customer picks the start day; the reservation runs the plan's durationDays. */
+    const deskLine = priced.lines.find(line => requiresStartDate(String(((line.metadata ?? {}) as {serviceType?: unknown}).serviceType ?? '')));
+    if (!deskLine && dto.startDate) throw new BadRequestException('This package does not take a start date.');
+    let deskStart: ReturnType<typeof deskWindow> | null = null;
+    if (deskLine) {
+      const date = await validateDeskStart(this.db, dto.startDate);
+      const plan = await this.db.catalogPlan.findUnique({where: {slug: deskLine.slug}, select: {durationDays: true}}).catch(() => null);
+      deskStart = deskWindow(deskLine.slug, date, plan?.durationDays || 30);
+    }
+
     const {customer, mode: identity} = await this.resolveCheckoutCustomer({email: dto.customerEmail, name: dto.customerName, phone: dto.customerPhone}, context);
     if (identity === 'ACCOUNT' && priced.hasRecurring && dto.confirmAdditionalSubscription !== true) await this.assertNotDuplicateSubscription(customer.id, priced.lines);
     const now = new Date();
@@ -493,6 +507,7 @@ export class BillingService {
           ...(dto.membershipCircle ? {membershipCircle: dto.membershipCircle} : {}),
           ...(dto.items.some(i => i.startAt) ? {schedule: dto.items.map(i => ({planSlug: i.planSlug, startAt: i.startAt ?? null}))} : {}),
           ...(coworkSelection ? {coworkingDays: {planSlug: coworkSelection.planSlug, windowStart: coworkSelection.windowStart, windowEnd: coworkSelection.windowEnd, days: coworkSelection.days}} : {}),
+          ...(deskStart ? {deskStart} : {}),
           identity,
           consents: {
             ...(dto.acceptAccountTerms === true ? {accountTermsVersion: ACCOUNT_TERMS_VERSION, saveCard: cardPayment} : {}),
@@ -555,6 +570,7 @@ export class BillingService {
       await this.financeNotification({event: 'order_paid', orderId: order.id, amount: paid.dueNowAmount, currency: paid.currency, status: 'paid'}, 'finance:order:' + order.id + ':paid').catch(() => console.error('[finance] paid order notification could not be queued'));
       await this.lifecycle?.onOrderPaid(order.id).catch(() => undefined);
       await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, stripe_reference: ''};});
+      await emitBookingConfirmed(this.db, order.id);
       await bestEffortNotification(this.notifications?.paidBookingConfirmed(paid, 'none'));
       return {orderId: paid.id, status: 'paid' as const, checkoutUrl: null, receiptProof, summary: this.orderSummary(paid)};
     }
@@ -844,6 +860,15 @@ export class BillingService {
         toState: sub.status,
         stripeRef: sub.id,
         data: {accessStatus: access, cancelAtPeriodEnd: saved.cancelAtPeriodEnd},
+      });
+    }
+    /* Auto-renew switched off or back on (customer, team or Stripe dashboard). Every path goes through
+       here; the dedupe key (state + period) makes the API call and the Stripe webhook send it once. */
+    if (existing && saved && existing.cancelAtPeriodEnd !== saved.cancelAtPeriodEnd && sub.status !== 'canceled') {
+      const on = !saved.cancelAtPeriodEnd;
+      await emitCrmWebhook(this.db, 'subscription.auto_renew_changed', 'auto-renew:' + saved.id + ':' + (on ? 'on' : 'off') + ':' + (saved.currentPeriodEnd?.toISOString().slice(0, 10) ?? ''), async () => {
+        const p = await subscriptionPayload(this.db, saved.id);
+        return p && {...p, auto_renew: on ? 'on' : 'off', auto_renew_changed_at: new Date().toISOString(), renews_on: on ? saved.currentPeriodEnd?.toISOString() ?? '' : '', access_ends_on: on ? '' : (saved.cancelAt ?? saved.currentPeriodEnd)?.toISOString() ?? ''};
       });
     }
     return saved;
@@ -1357,6 +1382,7 @@ export class BillingWebhookService {
        fail the payment record, so setup stays a separate recoverable state. */
     await this.lifecycle?.onOrderPaid(order.id).catch(() => console.error('[billing] account provisioning deferred for order ' + order.id));
     await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, stripe_reference: session.id};});
+    await emitBookingConfirmed(this.db, order.id);
   }
 
   private async onCheckoutExpired(session: Stripe.Checkout.Session) {

@@ -11,6 +11,9 @@ export const CRM_EVENTS = {
   'refund.issued': {env: 'CRM_WEBHOOK_REFUND_ISSUED', label: 'Refund issued', help: 'Stripe confirmed a refund on an order.'},
   'inquiry.submitted': {env: 'CRM_WEBHOOK_INQUIRY_SUBMITTED', label: 'Contact form inquiry', help: 'The website contact / inquiry form was submitted.'},
   'newsletter.subscribed': {env: 'CRM_WEBHOOK_NEWSLETTER_SUBSCRIBED', label: 'Newsletter subscribed', help: 'A newsletter sign-up was confirmed (double opt-in).'},
+  'booking.confirmed': {env: 'CRM_WEBHOOK_BOOKING_CONFIRMED', label: 'Booking confirmed (days and times)', help: 'A paid order that books something: coworking days, a dedicated desk start date, or a studio / meeting room date and time. Every selected day and time is included.'},
+  'booking.day_changed': {env: 'CRM_WEBHOOK_BOOKING_DAY_CHANGED', label: 'Booking day changed', help: 'A customer moved a coworking day or changed their dedicated desk start date. Includes the old and new date and all current days.'},
+  'subscription.auto_renew_changed': {env: 'CRM_WEBHOOK_SUBSCRIPTION_AUTO_RENEW', label: 'Auto-renew switched on or off', help: 'Auto-renew was turned off (subscription will end at the period end) or turned back on, by the customer, the team or in Stripe.'},
   'support.requested': {env: 'CRM_WEBHOOK_SUPPORT_REQUESTED', label: 'Support request', help: 'A customer sent a support, refund or account-closure request from the dashboard.'},
 } as const;
 export type CrmEvent = keyof typeof CRM_EVENTS;
@@ -73,6 +76,14 @@ export const CRM_EMAIL_EVENTS = {
 export type CrmEmailEvent = keyof typeof CRM_EMAIL_EVENTS;
 export const EMAIL_TEMPLATES = Object.fromEntries(Object.entries(CRM_EMAIL_EVENTS).map(([event, info]) => [info.template, event])) as Record<string, CrmEmailEvent>;
 
+Object.assign(CRM_FIELD_INFO, {
+  booking_types: 'What was booked: coworking_days, dedicated_desk, time_slot', booking_summary: 'Everything booked, in one readable line', service_types: 'Services in the order, e.g. coworking, dedicated, podcast-studio',
+  coworking_days: 'Selected coworking days (YYYY-MM-DD list)', coworking_days_text: 'Selected coworking days, readable', coworking_days_count: 'How many coworking days', coworking_window_start: 'First day the coworking pack can be used', coworking_window_end: 'Last day the coworking pack can be used', coworking_first_day: 'First booked coworking day', coworking_next_day: 'Next upcoming coworking day',
+  desk_start_date: 'Dedicated desk start date (YYYY-MM-DD)', desk_end_date: 'Dedicated desk last day (YYYY-MM-DD)', desk_start_text: 'Dedicated desk start date, readable', desk_end_text: 'Dedicated desk last day, readable', desk_days: 'Length of the desk reservation in days',
+  booking_start: 'Start of the timed booking (ISO time)', booking_end: 'End of the timed booking (ISO time)', booking_start_text: 'Start of the timed booking, readable (Chicago time)', booking_end_text: 'End of the timed booking, readable', booking_hours: 'Length of the timed booking in hours', booking_service: 'What the timed booking is for',
+  change_type: 'coworking_day or desk_start_date', changed_from: 'Old date (YYYY-MM-DD)', changed_to: 'New date (YYYY-MM-DD)', changed_from_text: 'Old date, readable', changed_to_text: 'New date, readable', changed_by: 'Who made the change', changed_at: 'When it was changed',
+  auto_renew: 'on or off', auto_renew_changed_at: 'When auto-renew was switched', renews_on: 'Next renewal date when auto-renew is on', access_ends_on: 'Last day of access when auto-renew is off',
+});
 Object.assign(CRM_FIELD_INFO, {
   email_type: 'Which website email this is, e.g. password_reset', to_email: 'Address the email must go to', email_subject: 'Subject line written by the website', email_text: 'Full email text written by the website (plain text)', email_html: 'Full email in the website’s branded HTML design (use as the email body)', action_url: 'Main link in the email (sign-in, reset, pay, confirm…)', action_label: 'Short name of the main link', link_expires: 'How long the main link works',
   service_name: 'Booked service', when: 'Date and time of the booking', duration: 'Booking length', date: 'Date shown in the email', last_access: 'Last day of access', summary: 'Summary of the change', new_email_masked: 'New email address (partly hidden)', author_name: 'Team member who replied',

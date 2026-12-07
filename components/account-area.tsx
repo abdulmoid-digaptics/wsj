@@ -946,6 +946,7 @@ function Bookings() {
         </div>
       )}
       <CoworkingDays />
+      <DeskBookings />
       {loading && !data ? <Skeleton /> : error ? <LoadError message={error} retry={reload} /> : data && (
         <>
           <h2 className="aa-subhead">Upcoming</h2>
@@ -1048,6 +1049,72 @@ function ChangeDayDialog({pack, day, onClose, onDone}: {pack: Json; day: Json; o
           {!none && !noRoom && <p className="aa-small">No suitable day? <button type="button" className="wj-control aa-text-button" onClick={() => setSupport(true)}>Contact support</button></p>}
         </>
       )}
+    </Dialog>
+  );
+}
+
+/* ───────────────────────────── Dedicated desk ───────────────────────────── */
+
+/** Dedicated desk start dates picked at checkout. A start that has not begun can move. */
+function DeskBookings() {
+  const {data, error, loading, reload} = useLoad('/account/desk-bookings');
+  const [changing, setChanging] = useState<Json | null>(null);
+  const [notice, setNotice] = useState('');
+  const desks = (data?.desks as Json[] | undefined) ?? [];
+  if (loading && !data) return <Skeleton rows={1} />;
+  if (error) return <LoadError message={error} retry={reload} />;
+  if (!desks.length) return null;
+  return (
+    <section className="aa-cw" aria-label="Dedicated desk">
+      <h2 className="aa-subhead">Dedicated desk</h2>
+      <Notice message={notice} onClose={() => setNotice('')} />
+      {desks.map(desk => (
+        <div key={desk.orderId} className="aa-cw-pack">
+          <div className="aa-cw-head">
+            <strong>{desk.planName}</strong>
+            <span className="aa-small">Starts {prettyDay(desk.startDate)} · reserved until {prettyDay(desk.endDate)} ({desk.days} days)</span>
+          </div>
+          <ul className="aa-cw-days">
+            <li className={'aa-cw-day aa-cw-' + (desk.status === 'ENDED' ? 'used' : desk.status === 'ACTIVE' ? 'today' : 'upcoming')}>
+              <span>Start date: {prettyDay(desk.startDate)}</span>
+              <Badge tone={desk.status === 'ENDED' ? 'muted' : desk.status === 'ACTIVE' ? 'warn' : 'ok'}>{desk.status === 'ENDED' ? 'Ended' : desk.status === 'ACTIVE' ? 'Active' : 'Upcoming'}</Badge>
+              {desk.canChange ? <button type="button" className="wj-control aa-text-button" onClick={() => setChanging(desk)}>Change start date</button>
+                : desk.status !== 'ENDED' && <SupportLink reference={desk.orderId} subject={'Change my dedicated desk dates: ' + desk.planName} type="RESCHEDULE" label="Need a change? Contact support" />}
+            </li>
+          </ul>
+        </div>
+      ))}
+      {changing && <ChangeDeskStartDialog desk={changing} onClose={() => setChanging(null)} onDone={message => { setChanging(null); setNotice(message); void reload(); }} />}
+    </section>
+  );
+}
+
+function ChangeDeskStartDialog({desk, onClose, onDone}: {desk: Json; onClose: () => void; onDone: (message: string) => void}) {
+  const [date, setDate] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  async function save() {
+    if (!date) return;
+    setBusy(true);
+    setFailure('');
+    try {
+      const result = await accountFetch('/account/desk-bookings/' + encodeURIComponent(desk.orderId) + '/start', {method: 'POST', json: {date}}) as Json;
+      onDone('Your desk now starts ' + prettyDay(String(result?.startDate || date)) + ' and is reserved until ' + prettyDay(String(result?.endDate || '')) + '.');
+    } catch (caught) {
+      setFailure(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title="Change your desk start date" onClose={onClose} busy={busy}>
+      <p className="aa-small">Your desk currently starts {prettyDay(desk.startDate)}. Choose a new start date between {prettyDay(desk.minDate)} and {prettyDay(desk.maxDate)}. Your {desk.days}-day reservation moves with it.</p>
+      <label className="aa-field"><span>New start date</span><input type="date" className="wj-control" min={desk.minDate} max={desk.maxDate} value={date} onChange={e => setDate(e.target.value)} /></label>
+      <Notice message={failure} tone="bad" />
+      <div className="aa-dialog-actions">
+        <button type="button" className="wj-control aa-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className="wj-button wj-button-yellow" disabled={busy || !date || date === desk.startDate} onClick={() => void save()}>{busy ? 'Saving…' : date ? 'Start on ' + prettyDay(date) : 'Choose a date'}</button>
+      </div>
     </Dialog>
   );
 }

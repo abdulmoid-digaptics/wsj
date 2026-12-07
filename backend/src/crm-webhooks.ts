@@ -37,7 +37,7 @@ const KEEP = '__KEEP__';
 const inFlight = new Set<string>();
 
 /** Exact workflow names in the GoHighLevel "Webhooks From Website" folder (seeded webhooks). */
-const GHL_WORKFLOW: Record<CrmEvent, string> = {'payment.succeeded': 'Payment Received', 'account.created': 'Account Created', 'account.activated': 'Account Activated', 'checkout.started': 'Checkout Started', 'checkout.abandoned': 'Checkout Abandoned', 'payment.failed': 'Payment Failed', 'subscription.renewed': 'Subscription Renewed', 'subscription.cancelled': 'Subscription Cancelled', 'refund.issued': 'Refund Issued', 'inquiry.submitted': 'Contact Form Inquiry', 'newsletter.subscribed': 'Newsletter Subscribed', 'support.requested': 'Support Request'};
+const GHL_WORKFLOW: Partial<Record<CrmEvent, string>> = {'payment.succeeded': 'Payment Received', 'account.created': 'Account Created', 'account.activated': 'Account Activated', 'checkout.started': 'Checkout Started', 'checkout.abandoned': 'Checkout Abandoned', 'payment.failed': 'Payment Failed', 'subscription.renewed': 'Subscription Renewed', 'subscription.cancelled': 'Subscription Cancelled', 'refund.issued': 'Refund Issued', 'inquiry.submitted': 'Contact Form Inquiry', 'newsletter.subscribed': 'Newsletter Subscribed', 'support.requested': 'Support Request'};
 
 /* ───────────── Types ───────────── */
 
@@ -380,7 +380,79 @@ export async function orderPayload(db: Db, orderId: string | null | undefined): 
     currency: o.currency.toUpperCase(), recurring_amount: dollars(o.recurringAmount), recurring_interval: o.recurringInterval ? o.recurringInterval.toLowerCase() : '',
     coupon_code: o.couponCode, payment_method: o.paymentMethod.toLowerCase(), items: items.join('; '), item_list: items, item_count: o.items.length,
     order_created_at: o.createdAt.toISOString(), paid_at: o.paidAt ? o.paidAt.toISOString() : '',
+    auto_renew: o.mode === 'SUBSCRIPTION' ? 'on' : '',
+    ...(await bookingFields(db, o)),
   };
+}
+
+/* ───────────── What an order books: coworking days, dedicated desk dates, timed bookings ───────────── */
+
+const VENUE_TZ = 'America/Chicago';
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+export const dayText = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Intl.DateTimeFormat('en-US', {timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'}).format(new Date(d + 'T00:00:00Z')) : '';
+const timeText = (d: Date) => new Intl.DateTimeFormat('en-US', {timeZone: VENUE_TZ, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'}).format(d);
+const venueToday = () => new Intl.DateTimeFormat('sv-SE', {timeZone: VENUE_TZ, year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date());
+
+type OrderLike = {id: string; metadata: unknown; items: Array<{description: string; quantity: number; metadata: unknown}>};
+export async function bookingFields(db: Db, o: OrderLike): Promise<CrmPayload> {
+  const meta = (o.metadata ?? {}) as {coworkingDays?: {days?: unknown; windowStart?: string; windowEnd?: string}; deskStart?: {date?: string; endDate?: string; days?: number; planSlug?: string}; schedule?: Array<{planSlug?: string; startAt?: string | null}>};
+  const itemMeta = (i: {metadata: unknown}) => (i.metadata ?? {}) as {slug?: string; serviceType?: string; billingUnit?: string};
+  const types: string[] = [], summary: string[] = [];
+  const out: CrmPayload = {service_types: [...new Set(o.items.map(i => itemMeta(i).serviceType).filter((s): s is string => !!s))]};
+
+  /* Coworking: the live days (after any moves), else what was chosen at checkout. */
+  let days: string[] = [];
+  try {
+    const rows = await db.coworkingDay.findMany({where: {orderId: o.id, status: 'ACTIVE'}, orderBy: {day: 'asc'}, select: {day: true, windowStart: true, windowEnd: true}});
+    if (rows.length) { days = rows.map(r => isoDay(r.day)); out.coworking_window_start = isoDay(rows[0].windowStart); out.coworking_window_end = isoDay(rows[0].windowEnd); }
+  } catch { /* table unavailable */ }
+  if (!days.length && Array.isArray(meta.coworkingDays?.days)) { days = (meta.coworkingDays!.days as unknown[]).map(String).sort(); out.coworking_window_start = meta.coworkingDays!.windowStart ?? ''; out.coworking_window_end = meta.coworkingDays!.windowEnd ?? ''; }
+  if (days.length) {
+    types.push('coworking_days');
+    const today = venueToday();
+    Object.assign(out, {coworking_days: days, coworking_days_text: days.map(dayText).join('; '), coworking_days_count: days.length, coworking_first_day: days[0], coworking_next_day: days.find(d => d >= today) ?? ''});
+    summary.push('Coworking days: ' + (days.length > 6 ? dayText(days[0]) + ' to ' + dayText(days[days.length - 1]) + ' (' + days.length + ' days)' : days.map(dayText).join(', ')));
+  }
+
+  /* Dedicated desk: start date chosen at checkout (or changed later). */
+  if (meta.deskStart?.date) {
+    types.push('dedicated_desk');
+    Object.assign(out, {desk_start_date: meta.deskStart.date, desk_end_date: meta.deskStart.endDate ?? '', desk_start_text: dayText(meta.deskStart.date), desk_end_text: dayText(meta.deskStart.endDate ?? ''), desk_days: meta.deskStart.days ?? ''});
+    summary.push('Dedicated desk: ' + dayText(meta.deskStart.date) + (meta.deskStart.endDate ? ' to ' + dayText(meta.deskStart.endDate) : ''));
+  }
+
+  /* Studios, meeting rooms and other timed bookings. */
+  const sched = Array.isArray(meta.schedule) ? meta.schedule.filter(s => s?.startAt && Number.isFinite(Date.parse(String(s.startAt)))) : [];
+  if (sched.length) {
+    const first = sched[0];
+    const item = o.items.find(i => itemMeta(i).slug === first.planSlug) ?? o.items[0];
+    let minutes = itemMeta(item ?? {metadata: {}}).billingUnit === 'PER_HOUR' ? 60 * (item?.quantity || 1) : 0;
+    if (!minutes && first.planSlug) { try { minutes = Number((await db.catalogPlan.findUnique({where: {slug: first.planSlug}, select: {durationMinutes: true}}))?.durationMinutes) || 0; } catch { /* unknown */ } }
+    const start = new Date(String(first.startAt));
+    const end = minutes ? new Date(start.getTime() + minutes * 60000) : null;
+    types.push('time_slot');
+    Object.assign(out, {booking_service: item?.description ?? '', booking_start: start.toISOString(), booking_start_text: timeText(start), booking_end: end ? end.toISOString() : '', booking_end_text: end ? timeText(end) : '', booking_hours: minutes ? minutes / 60 : ''});
+    summary.push((item?.description ? item.description + ': ' : '') + timeText(start) + (end ? ' (' + minutes / 60 + ' h)' : ''));
+  }
+  out.booking_types = types;
+  out.booking_summary = summary.join(' | ');
+  return out;
+}
+
+/** booking.confirmed: only for orders that actually book days or times. */
+export async function emitBookingConfirmed(db: Db, orderId: string) {
+  await emitCrmWebhook(db, 'booking.confirmed', 'order:' + orderId, async () => {
+    const p = await orderPayload(db, orderId);
+    return p && Array.isArray(p.booking_types) && p.booking_types.length ? p : null;
+  });
+}
+
+/** booking.day_changed: a coworking day was moved or a dedicated desk start date changed. */
+export async function emitBookingChanged(db: Db, orderId: string, change: {type: 'coworking_day' | 'desk_start_date'; from: string; to: string; by: string; ref: string}) {
+  await emitCrmWebhook(db, 'booking.day_changed', 'change:' + change.ref, async () => {
+    const p = await orderPayload(db, orderId);
+    return p && {...p, change_type: change.type, changed_from: change.from, changed_to: change.to, changed_from_text: dayText(change.from), changed_to_text: dayText(change.to), changed_by: change.by, changed_at: new Date().toISOString()};
+  });
 }
 
 export async function subscriptionPayload(db: Db, subscriptionId: string | null | undefined): Promise<CrmPayload | null> {
@@ -392,7 +464,7 @@ export async function subscriptionPayload(db: Db, subscriptionId: string | null 
     ...customerFields(s.customer),
     subscription_id: s.id, plan_name: s.plan?.name || (typeof meta.planName === 'string' ? meta.planName : ''), service_type: s.plan?.serviceType || '',
     subscription_status: s.stripeStatus, access_status: s.accessStatus, interval: s.interval.toLowerCase(), price: dollars(s.unitAmount * s.quantity), currency: s.currency.toUpperCase(),
-    current_period_end: s.currentPeriodEnd ? s.currentPeriodEnd.toISOString() : '', cancel_at_period_end: s.cancelAtPeriodEnd, cancel_at: s.cancelAt ? s.cancelAt.toISOString() : '', order_id: s.orderId,
+    current_period_end: s.currentPeriodEnd ? s.currentPeriodEnd.toISOString() : '', cancel_at_period_end: s.cancelAtPeriodEnd, auto_renew: s.cancelAtPeriodEnd || s.stripeStatus === 'canceled' ? 'off' : 'on', cancel_at: s.cancelAt ? s.cancelAt.toISOString() : '', order_id: s.orderId,
   };
 }
 
@@ -402,18 +474,22 @@ export function sampleCrmPayload(event: CrmEvent): CrmPayload {
   const order = {order_id: 'test-order-0001', order_status: 'PAID', order_type: 'subscription', amount: 199, amount_cents: 19900, subtotal: 199, discount: 0, tax: 0, currency: 'USD', recurring_amount: 199, recurring_interval: 'month', coupon_code: '', payment_method: 'stripe', items: 'Virtual Office Plus', item_list: ['Virtual Office Plus'], item_count: 1, order_created_at: '2026-12-05T15:00:00.000Z', paid_at: '2026-12-05T15:02:00.000Z'};
   const sub = {subscription_id: 'test-subscription-0001', plan_name: 'Virtual Office Plus', service_type: 'virtual-office', subscription_status: 'active', access_status: 'ACTIVE', interval: 'month', price: 199, currency: 'USD', current_period_end: '2027-01-05T15:00:00.000Z', cancel_at_period_end: false, cancel_at: '', order_id: 'test-order-0001'};
   const base: CrmPayload = {test: true};
+  const booking = {service_types: ['coworking', 'dedicated', 'podcast-studio'], booking_types: ['coworking_days', 'dedicated_desk', 'time_slot'], booking_summary: 'Coworking days: Wed, Dec 9, 2026, Thu, Dec 10, 2026 | Dedicated desk: Mon, Dec 14, 2026 to Tue, Jan 12, 2027 | Podcast Studio - Solo: Fri, Dec 18, 2026, 10:00 AM CST (2 h)', coworking_days: ['2026-12-09', '2026-12-10', '2026-12-15'], coworking_days_text: 'Wed, Dec 9, 2026; Thu, Dec 10, 2026; Tue, Dec 15, 2026', coworking_days_count: 3, coworking_window_start: '2026-12-09', coworking_window_end: '2027-01-07', coworking_first_day: '2026-12-09', coworking_next_day: '2026-12-09', desk_start_date: '2026-12-14', desk_end_date: '2027-01-12', desk_start_text: 'Mon, Dec 14, 2026', desk_end_text: 'Tue, Jan 12, 2027', desk_days: 30, booking_service: 'Podcast Studio - Solo', booking_start: '2026-12-18T16:00:00.000Z', booking_start_text: 'Fri, Dec 18, 2026, 10:00 AM CST', booking_end: '2026-12-18T18:00:00.000Z', booking_end_text: 'Fri, Dec 18, 2026, 12:00 PM CST', booking_hours: 2};
   switch (event) {
     case 'account.created': return {...base, ...person, account_status: 'PENDING_SETUP', order_id: 'test-order-0001', setup_email_sent: true};
     case 'account.activated': return {...base, ...person, activated_at: '2026-12-05T15:10:00.000Z'};
-    case 'checkout.started': return {...base, ...person, ...order, order_status: 'PENDING', paid_at: '', checkout_status: 'pending_payment'};
-    case 'checkout.abandoned': return {...base, ...person, ...order, order_status: 'EXPIRED', paid_at: '', checkout_status: 'expired'};
-    case 'payment.succeeded': return {...base, ...person, ...order, stripe_reference: 'cs_test_sample'};
+    case 'checkout.started': return {...base, ...person, ...order, ...booking, order_status: 'PENDING', paid_at: '', checkout_status: 'pending_payment'};
+    case 'checkout.abandoned': return {...base, ...person, ...order, ...booking, order_status: 'EXPIRED', paid_at: '', checkout_status: 'expired'};
+    case 'payment.succeeded': return {...base, ...person, ...order, ...booking, auto_renew: 'on', stripe_reference: 'cs_test_sample'};
     case 'payment.failed': return {...base, ...person, ...order, order_status: 'FAILED', paid_at: '', failure_source: 'invoice', invoice_id: 'in_test_sample', amount_due: 199, plan_name: 'Virtual Office Plus', grace_ends_at: '2026-12-12T15:00:00.000Z'};
-    case 'subscription.renewed': return {...base, ...person, ...sub, invoice_id: 'in_test_sample', amount_paid: 199, invoice_url: 'https://invoice.stripe.com/i/test'};
-    case 'subscription.cancelled': return {...base, ...person, ...sub, subscription_status: 'canceled', cancel_at_period_end: true, cancel_at: '2027-01-05T15:00:00.000Z', cancellation_status: 'cancellation_scheduled'};
+    case 'subscription.renewed': return {...base, ...person, ...sub, auto_renew: 'on', invoice_id: 'in_test_sample', amount_paid: 199, invoice_url: 'https://invoice.stripe.com/i/test'};
+    case 'subscription.cancelled': return {...base, ...person, ...sub, auto_renew: 'off', subscription_status: 'canceled', cancel_at_period_end: true, cancel_at: '2027-01-05T15:00:00.000Z', cancellation_status: 'cancellation_scheduled'};
     case 'refund.issued': return {...base, ...person, ...order, refund_id: 're_test_sample', refund_amount: 199, refund_currency: 'USD', refund_status: 'succeeded'};
     case 'inquiry.submitted': return {...base, ...person, inquiry_id: 'test-inquiry-0001', service: 'Virtual Office', message: 'Test inquiry from the website contact form.', inquiry_source: 'website contact form'};
     case 'newsletter.subscribed': return {...base, ...person, subscriber_id: 'test-subscriber-0001', signup_source: 'footer', confirmed_at: '2026-12-05T15:00:00.000Z'};
+    case 'booking.confirmed': return {...base, ...person, ...order, ...booking};
+    case 'booking.day_changed': return {...base, ...person, ...order, ...booking, coworking_days: ['2026-12-09', '2026-12-11', '2026-12-15'], coworking_days_text: 'Wed, Dec 9, 2026; Fri, Dec 11, 2026; Tue, Dec 15, 2026', change_type: 'coworking_day', changed_from: '2026-12-10', changed_to: '2026-12-11', changed_from_text: 'Thu, Dec 10, 2026', changed_to_text: 'Fri, Dec 11, 2026', changed_by: 'customer', changed_at: '2026-12-07T15:00:00.000Z'};
+    case 'subscription.auto_renew_changed': return {...base, ...person, ...sub, cancel_at_period_end: true, auto_renew: 'off', auto_renew_changed_at: '2026-12-07T15:00:00.000Z', renews_on: '', access_ends_on: '2027-01-05T15:00:00.000Z'};
     case 'support.requested': return {...base, ...person, request_id: 'test-request-0001', request_type: 'GENERAL', subject: 'Test support request', message: 'Test message from the customer dashboard.', reference: ''};
   }
 }

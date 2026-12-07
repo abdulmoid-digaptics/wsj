@@ -100,6 +100,10 @@ export function intervalFor(unit: BillingUnit): BillingIntervalValue | null {
 }
 
 /** An hourly package always needs a start time; a subscription never does. */
+/** Services whose packages are reserved from a start date the customer picks (date only, no time). */
+export const DESK_SERVICE = 'dedicated';
+export const requiresStartDate = (serviceSlug: string | null | undefined) => serviceSlug === DESK_SERVICE;
+
 export function requiresSchedule(unit: BillingUnit): boolean {
   return unit === 'PER_HOUR' || unit === 'PER_DAY' || unit === 'PER_SESSION' || unit === 'PER_BOOKING';
 }

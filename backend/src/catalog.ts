@@ -38,7 +38,7 @@ import {
   MAX_DURATION_HOURS,
   quantityBasis,
   quantityNoun,
-  requiresSchedule,
+  requiresSchedule, requiresStartDate,
   resolveUnits,
   type BillingUnit,
   type BookingFlow,
@@ -357,6 +357,8 @@ export class CatalogCheckoutDto extends CatalogQuoteDto {
   @IsOptional() @IsBoolean() confirmAdditionalSubscription?: boolean;
   /** Coworking packs: all chosen days (or the Platinum start date), YYYY-MM-DD. */
   @IsOptional() @IsArray() @ArrayMaxSize(31) @IsString({each: true}) accessDays?: string[];
+  /** Dedicated desk start date, YYYY-MM-DD. */
+  @IsOptional() @IsString() @MaxLength(10) startDate?: string;
 }
 
 /* ───────────────────────────── Public views ───────────────────────────── */
@@ -439,6 +441,7 @@ function planView(plan: PlanRow, options: {serviceSlug: string; addOns: AddOnVie
     interval: intervalFor(plan.billingUnit),
     intervalDescription: describeInterval(intervalFor(plan.billingUnit)),
     requiresSchedule: requiresSchedule(plan.billingUnit),
+    requiresStartDate: requiresStartDate(options.serviceSlug),
     durationMinutes: plan.durationMinutes,
     durationDays: plan.durationDays,
     minQuantity: bounds.minQuantity,
@@ -481,6 +484,8 @@ interface ResolvedPlan {
   planId: string | null;
   intervalCount: number;
   requiresSchedule: boolean;
+  /** Dedicated desk: the customer picks the start date (date only). */
+  requiresStartDate?: boolean;
   legacyPlan?: PlanLike;
   includedCredits?: unknown[];
   /** Customers cannot end the subscription before this many months have been paid for. */
@@ -1004,6 +1009,7 @@ export class CatalogService {
         marketingOptIn: dto.marketingOptIn,
         confirmAdditionalSubscription: dto.confirmAdditionalSubscription,
         ...(dto.accessDays?.length ? {accessDays: dto.accessDays} : {}),
+        ...(dto.startDate ? {startDate: dto.startDate} : {}),
       },
       priced,
       context,

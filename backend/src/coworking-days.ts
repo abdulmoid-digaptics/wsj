@@ -21,6 +21,7 @@ import {CustomerGuard, type CustomerPrincipal} from './account-auth';
 import {CardService} from './account-cards';
 import {businessTimeToUtc} from './billing-core';
 import {dayConflicts, lockVenueDays, venueDay} from './day-blocks';
+import {emitBookingChanged} from './crm-webhooks';
 
 export const COWORKING_SERVICE = 'coworking';
 export type CoworkingConfig = {minNoticeMinutes: number; lastEntryTime: string; windowDays: number; dailyCapacity: number | null};
@@ -206,7 +207,7 @@ export class CoworkingDaysService {
     if (old <= venueDay(now)) throw new BadRequestException('Days that have started or passed cannot be changed.');
     if (newDay < iso(row.windowStart) || newDay > iso(row.windowEnd)) throw new BadRequestException(`Choose a day between ${nice(iso(row.windowStart))} and ${nice(iso(row.windowEnd))}.`);
     if (newDay === old) throw new BadRequestException('That is already your booked day.');
-    return this.db.$transaction(async tx => {
+    const moved = await this.db.$transaction(async tx => {
       await lockVenueDays(tx as never, [old, newDay]);
       const fresh = await tx.coworkingDay.findUnique({where: {id}});
       if (!fresh || fresh.status !== 'ACTIVE') throw new ConflictException('This day was already changed. Refresh to see your current days.');
@@ -219,6 +220,9 @@ export class CoworkingDaysService {
       await tx.billingEvent.create({data: {orderId: row.orderId, customerId: row.customerId, actorType: 'CUSTOMER', actorId: accountId, action: 'COWORKING_DAY_CHANGED', data: {from: old, to: newDay, dayId: created.id}}});
       return {id: created.id, from: old, to: newDay};
     }, {isolationLevel: 'ReadCommitted', maxWait: 10000, timeout: 20000});
+    /* CRM: the moved day plus every current day of this pack (never blocks the change). */
+    await emitBookingChanged(this.db, row.orderId, {type: 'coworking_day', from: old, to: newDay, by: 'customer', ref: moved.id});
+    return moved;
   }
 
   /** Admin view: who is booked on each day in a range. */

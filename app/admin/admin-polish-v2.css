@@ -1,0 +1,96 @@
+/* ═══════════ WSJ Studio polish v2 (loaded after admin.css) ═══════════
+   Refines the existing admin without changing behaviour or markup.
+   1) Heading fixes live INSIDE @layer wj-consistency: the site's global h1/h2 rules there use
+      !important, and a layered !important always beats an unlayered one.
+   2) Everything else is unlayered (normal declarations beat layered ones). */
+
+@layer wj-consistency {
+  /* editor dialog title: was inheriting the 64px website H2 */
+  html body .adm-root .adm-dialog-head h2 { font-size: 26px !important; line-height: 1.2 !important; letter-spacing: -.01em !important; }
+  /* rich text editor: website-sized headings scaled for editing */
+  html body .adm-root .adm-prose h1 { font-size: 32px !important; line-height: 1.15 !important; }
+  html body .adm-root .adm-prose h2 { font-size: 26px !important; line-height: 1.2 !important; }
+  html body .adm-root .adm-prose h3 { font-size: 21px !important; line-height: 1.25 !important; }
+  html body .adm-root .adm-prose :is(h1, h2, h3) { margin: 18px 0 10px !important; }
+  /* panels inside admin screens (door access, catalog, SEO…) used the 96px website H1 / 64px H2 */
+  html body .adm-root .adm-main h1 { font-size: 28px !important; line-height: 1.15 !important; }
+  html body .adm-root .adm-main h2 { font-size: 22px !important; line-height: 1.25 !important; }
+  html body .adm-root .adm-main .adm-page-heading h1 { font-size: clamp(30px, 2.6vw, 40px) !important; line-height: 1.1 !important; }
+}
+
+html body .adm-root {
+  --p-forest: #193c32; --p-forest-2: #214d3e; --p-forest-3: #0f2a22; --p-amber: #d9910b; --p-amber-2: #f0b23e;
+  --p-sand: #f7f5ef; --p-line: #e3e0d6; --p-muted: #6b776f;
+  --p-shadow: 0 1px 2px rgba(25, 60, 50, .05), 0 6px 22px rgba(25, 60, 50, .06);
+  --p-shadow-lg: 0 18px 44px rgba(15, 42, 34, .18);
+  background:
+    radial-gradient(900px 420px at 100% -10%, rgba(217, 145, 11, .07), transparent 60%),
+    radial-gradient(700px 380px at 20% -10%, rgba(25, 60, 50, .05), transparent 60%),
+    var(--p-sand);
+}
+html body .adm-root ::selection { background: rgba(217, 145, 11, .28); }
+html body .adm-root * { scrollbar-width: thin; scrollbar-color: #cdc8ba transparent; }
+html body .adm-root .adm-sidebar, html body .adm-root .adm-sidebar * { scrollbar-color: rgba(255, 255, 255, .16) transparent; }
+
+/* ───── sidebar ───── */
+html body .adm-root .adm-sidebar {
+  background: linear-gradient(180deg, #1d4538 0%, var(--p-forest) 38%, var(--p-forest-3) 100%);
+  box-shadow: 1px 0 0 rgba(255, 255, 255, .04), 8px 0 30px rgba(15, 42, 34, .12);
+}
+html body .adm-root .adm-sidebar .adm-workspace { background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .09); border-radius: 14px; backdrop-filter: blur(6px); }
+html body .adm-root .adm-sidebar .adm-workspace-icon { background: rgba(217, 145, 11, .16); color: var(--p-amber-2); border-radius: 10px; }
+html body .adm-root .adm-sidebar .adm-nav-item { border-radius: 11px; transition: background .15s ease, color .15s ease, transform .15s ease; }
+html body .adm-root .adm-sidebar .adm-nav-item:hover { background: rgba(255, 255, 255, .07); color: #fff; transform: translateX(2px); }
+html body .adm-root .adm-sidebar .adm-nav-item:hover svg { color: var(--p-amber-2); }
+html body .adm-root .adm-sidebar .adm-nav-item.adm-active { background: linear-gradient(135deg, var(--p-amber-2) 0%, var(--p-amber) 100%); border-color: transparent; color: #12291f; box-shadow: 0 8px 20px rgba(217, 145, 11, .32), inset 0 1px 0 rgba(255, 255, 255, .3); transform: none; }
+html body .adm-root .adm-sidebar .adm-nav-item.adm-active svg { color: #12291f; }
+html body .adm-root .adm-sidebar .adm-nav-group-head { letter-spacing: .12em; }
+html body .adm-root .adm-sidebar .adm-nav-badge { box-shadow: 0 0 0 3px rgba(217, 145, 11, .18); }
+
+/* ───── top bar ───── */
+html body .adm-root .adm-topbar { background: rgba(255, 255, 255, .78); backdrop-filter: saturate(1.4) blur(12px); -webkit-backdrop-filter: saturate(1.4) blur(12px); border-bottom: 1px solid rgba(203, 210, 197, .7); box-shadow: 0 1px 0 rgba(255, 255, 255, .6), 0 6px 18px rgba(25, 60, 50, .04); }
+
+/* ───── buttons ───── */
+html body .adm-root .adm-button { border-radius: 11px; transition: transform .15s ease, box-shadow .15s ease, filter .15s ease, background .15s ease; }
+html body .adm-root .adm-button:not(:disabled):hover { transform: translateY(-1px); }
+html body .adm-root .adm-button.adm-primary { background: linear-gradient(135deg, var(--p-amber-2) 0%, var(--p-amber) 100%); border-color: transparent; box-shadow: 0 6px 16px rgba(217, 145, 11, .28), inset 0 1px 0 rgba(255, 255, 255, .28); }
+html body .adm-root .adm-button.adm-primary:not(:disabled):hover { filter: brightness(1.05); box-shadow: 0 10px 22px rgba(217, 145, 11, .34); }
+html body .adm-root .adm-button.adm-secondary:not(:disabled):hover { box-shadow: 0 6px 14px rgba(25, 60, 50, .18); }
+
+/* ───── inputs ───── */
+html body .adm-root :is(.adm-field, .adm-dt-search, .adm-dialog) :is(input:not([type=checkbox]):not([type=radio]), select, textarea) { border-radius: 11px; transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
+html body .adm-root :is(.adm-field, .adm-dt-search, .adm-dialog) :is(input:not([type=checkbox]):not([type=radio]), select, textarea):hover { border-color: #b9c1b3; }
+html body .adm-root :is(.adm-field, .adm-dt-search, .adm-dialog) :is(input:not([type=checkbox]):not([type=radio]), select, textarea):focus { border-color: var(--p-amber); box-shadow: 0 0 0 4px rgba(217, 145, 11, .16); outline: none; }
+
+/* ───── data tables ───── */
+html body .adm-root :is(.adm-dt, .adm-table-card) { border-radius: 18px; border-color: var(--p-line); box-shadow: var(--p-shadow); overflow: hidden; background: #fff; }
+html body .adm-root .adm-dt-toolbar { background: linear-gradient(180deg, #fff 0%, #fcfbf8 100%); }
+html body .adm-root :is(.adm-dt-table, .adm-table) thead th { background: #f6f4ee; color: #59665f; font-size: 11.5px; letter-spacing: .09em; }
+html body .adm-root :is(.adm-dt-table, .adm-table) tbody tr { transition: background .12s ease; }
+html body .adm-root :is(.adm-dt-table, .adm-table) tbody tr:hover { background: #fbfaf5; }
+html body .adm-root :is(.adm-dt-table, .adm-table) tbody tr:hover .adm-cell-main strong { color: #0f2a22; }
+html body .adm-root .adm-row-actions :is(button, a) { border-radius: 9px; transition: background .12s ease, color .12s ease; }
+html body .adm-root .adm-row-actions :is(button, a):hover { background: #f1efe7; }
+html body .adm-root .adm-pill { border-radius: 999px; font-weight: 700; letter-spacing: .01em; }
+html body .adm-root .adm-dt-tool { border-radius: 10px; }
+
+/* ───── dialogs, drawers, toasts ───── */
+html body .adm-root .adm-overlay { background: rgba(15, 42, 34, .42); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+html body .adm-root .adm-dialog { border-radius: 20px; box-shadow: var(--p-shadow-lg), 0 0 0 1px rgba(25, 60, 50, .06); }
+html body .adm-root .adm-dialog-head { position: sticky; top: 0; z-index: 2; background: rgba(255, 255, 255, .94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--p-line); }
+html body .adm-root .adm-dialog-foot { position: sticky; bottom: 0; z-index: 2; background: rgba(255, 255, 255, .95); backdrop-filter: blur(8px); border-top: 1px solid var(--p-line); }
+html body .adm-root .adm-drawer { border-radius: 20px 0 0 20px; box-shadow: var(--p-shadow-lg); }
+html body .adm-root .adm-toast { border-radius: 14px; box-shadow: 0 14px 34px rgba(15, 42, 34, .28); }
+
+/* ───── rich text editor ───── */
+html body .adm-root .adm-editor { border-radius: 14px; overflow: hidden; }
+html body .adm-root .adm-editor-tools { position: sticky; top: 0; z-index: 1; gap: 4px; background: #f3f1ea; border-bottom: 1px solid var(--p-line); }
+html body .adm-root .adm-editor-tools button { border-radius: 8px; transition: background .12s ease, color .12s ease; }
+html body .adm-root .adm-editor-tools button:hover { background: #fff; }
+html body .adm-root .adm-editor-tools button[aria-pressed="true"] { background: var(--p-forest); color: #fff; }
+html body .adm-root .adm-prose { font-size: 16px; line-height: 1.7; }
+
+/* ───── status segmented control in the editor ───── */
+html body .adm-root .adm-status-option { border-radius: 10px; transition: background .12s ease, border-color .12s ease; }
+
+@media (prefers-reduced-motion: reduce) { html body .adm-root * { transition: none !important; animation: none !important; } }

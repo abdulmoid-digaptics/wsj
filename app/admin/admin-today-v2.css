@@ -1,0 +1,161 @@
+/* ═══════════ Today dashboard v2 (WSJ Studio) ═══════════
+   Scoped to .tdy. Longhand font properties on purpose: the admin's global rules set large heading
+   sizes with !important and a `font:` shorthand containing a CSS variable is dropped by browsers. */
+html body .adm-root .tdy {
+  --t-forest: #193c32; --t-forest-2: #214d3e; --t-forest-3: #0f2a22; --t-amber: #d9910b; --t-amber-soft: #fbf1dc;
+  --t-sand: #f7f5ef; --t-line: #e3e0d6; --t-muted: #6b776f; --t-ink: #193c32; --t-card: #ffffff;
+  --t-sky: #2f6f8f; --t-sky-soft: #e6f0f4; --t-rose: #b4475b; --t-rose-soft: #f8e9ec; --t-green-soft: #e5efe8; --t-bad: #b3261e; --t-bad-soft: #fbeceb;
+  --t-shadow: 0 1px 2px rgba(25, 60, 50, .05), 0 6px 22px rgba(25, 60, 50, .06);
+  --t-shadow-lg: 0 14px 36px rgba(25, 60, 50, .13);
+  display: grid; gap: 22px; margin-bottom: 34px;
+}
+html body .adm-root .tdy .tone-forest { --tone: #193c32; --tone-soft: var(--t-green-soft); }
+html body .adm-root .tdy .tone-amber { --tone: #b8780a; --tone-soft: var(--t-amber-soft); }
+html body .adm-root .tdy .tone-sky { --tone: var(--t-sky); --tone-soft: var(--t-sky-soft); }
+html body .adm-root .tdy .tone-rose { --tone: var(--t-rose); --tone-soft: var(--t-rose-soft); }
+html body .adm-root .tdy .tone-bad { --tone: var(--t-bad); --tone-soft: var(--t-bad-soft); }
+
+/* ───── hero ───── */
+html body .adm-root .tdy .tdy-hero {
+  position: relative; overflow: hidden; border-radius: 18px; padding: 30px 32px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 28px; align-items: center;
+  background: radial-gradient(120% 140% at 100% 0%, rgba(217, 145, 11, .22) 0%, rgba(217, 145, 11, 0) 46%),
+              linear-gradient(135deg, var(--t-forest-3) 0%, var(--t-forest) 52%, var(--t-forest-2) 100%);
+  color: #fff; box-shadow: 0 18px 40px rgba(15, 42, 34, .28);
+}
+html body .adm-root .tdy .tdy-hero::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .07;
+  background-image: radial-gradient(circle at 1px 1px, #fff 1px, transparent 1.4px); background-size: 22px 22px;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 60%);
+}
+html body .adm-root .tdy .tdy-hero::after {
+  content: ""; position: absolute; right: -90px; bottom: -120px; width: 300px; height: 300px; border-radius: 50%;
+  border: 46px solid rgba(217, 145, 11, .13); pointer-events: none;
+}
+html body .adm-root .tdy .tdy-hero-text { position: relative; z-index: 1; min-width: 0; }
+html body .adm-root .tdy .tdy-date { display: inline-flex; align-items: center; gap: 8px; font-family: var(--adm-font-body); font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #f3c87a; margin: 0 0 12px; line-height: 1.2; }
+html body .adm-root .tdy .tdy-h1 { font-family: var(--adm-font-display); font-size: clamp(32px, 3.3vw, 46px); font-weight: 500; line-height: 1.05; letter-spacing: -.02em; color: #fff; margin: 0 0 16px; }
+html body .adm-root .tdy .tdy-insight { display: inline-flex; align-items: center; gap: 8px; margin: 0; padding: 8px 14px; border-radius: 999px; font-size: 14px; font-weight: 500; line-height: 1.3; color: #fff; background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .18); }
+html body .adm-root .tdy .tdy-insight svg { color: #7fd1a0; }
+html body .adm-root .tdy .tdy-insight.is-busy svg { color: #f3c87a; }
+html body .adm-root .tdy .tdy-refresh { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; padding: 8px 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .22); background: transparent; color: rgba(255, 255, 255, .85); font-size: 13px; font-weight: 600; line-height: 1.2; }
+html body .adm-root .tdy .tdy-refresh:hover:not(:disabled) { background: rgba(255, 255, 255, .12); color: #fff; }
+html body .adm-root .tdy .tdy-quick { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(118px, 1fr)); gap: 10px; }
+html body .adm-root .tdy .tdy-quick-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 84px; padding: 12px 10px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .08); color: #fff; font-size: 13px; font-weight: 600; line-height: 1.25; text-align: center; transition: transform .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease; }
+html body .adm-root .tdy .tdy-quick-tile svg { color: #f3c87a; transition: color .18s ease; }
+html body .adm-root .tdy .tdy-quick-tile:hover { background: #fff; color: var(--t-forest); transform: translateY(-3px); box-shadow: 0 12px 24px rgba(0, 0, 0, .22); }
+html body .adm-root .tdy .tdy-quick-tile:hover svg { color: var(--t-amber); }
+@media (max-width: 1080px) { html body .adm-root .tdy .tdy-hero { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  html body .adm-root .tdy .tdy-hero { padding: 24px 20px; border-radius: 16px; }
+  html body .adm-root .tdy .tdy-quick { grid-template-columns: repeat(2, 1fr); }
+  html body .adm-root .tdy .tdy-refresh { margin: 12px 0 0; }
+}
+
+/* ───── section heads ───── */
+html body .adm-root .tdy .tdy-block { display: grid; gap: 12px; }
+html body .adm-root .tdy .tdy-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+html body .adm-root .tdy .tdy-h2 { font-family: var(--adm-font-body); font-size: 16px; font-weight: 700; line-height: 1.3; letter-spacing: -.005em; color: var(--t-ink); margin: 0; }
+html body .adm-root .tdy .tdy-head-note { font-size: 12.5px; color: var(--t-muted); }
+
+/* ───── KPI cards ───── */
+html body .adm-root .tdy .tdy-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1180px) { html body .adm-root .tdy .tdy-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { html body .adm-root .tdy .tdy-kpis { grid-template-columns: 1fr; } }
+html body .adm-root .tdy .tdy-kpi { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left; padding: 18px 18px 16px; border-radius: 16px; border: 1px solid var(--t-line); background: var(--t-card); box-shadow: var(--t-shadow); color: var(--t-ink); transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+html body .adm-root .tdy .tdy-kpi::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--tone); }
+html body .adm-root .tdy .tdy-kpi:hover { transform: translateY(-3px); box-shadow: var(--t-shadow-lg); border-color: transparent; }
+html body .adm-root .tdy .tdy-kpi-top { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--t-muted); line-height: 1.2; }
+html body .adm-root .tdy .tdy-kpi-icon { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: var(--tone-soft); color: var(--tone); }
+html body .adm-root .tdy .tdy-kpi-mid { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: 6px; }
+html body .adm-root .tdy .tdy-kpi-mid strong { font-family: var(--adm-font-display); font-size: 36px; font-weight: 500; line-height: 1; letter-spacing: -.02em; color: var(--t-ink); }
+html body .adm-root .tdy .tdy-kpi small { font-size: 12.5px; color: var(--t-muted); line-height: 1.35; }
+html body .adm-root .tdy .tdy-spark { width: 108px; height: 36px; flex-shrink: 0; overflow: visible; }
+html body .adm-root .tdy .tdy-spark-line { fill: none; stroke: var(--tone); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+html body .adm-root .tdy .tdy-spark-fill { fill: var(--tone); opacity: .12; }
+html body .adm-root .tdy .tdy-delta { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 1.4; }
+html body .adm-root .tdy .tdy-delta em { font-style: normal; font-weight: 500; opacity: .8; margin-left: 3px; }
+html body .adm-root .tdy .tdy-delta.is-up { background: var(--t-green-soft); color: #1f6b45; }
+html body .adm-root .tdy .tdy-delta.is-down { background: var(--t-bad-soft); color: var(--t-bad); }
+html body .adm-root .tdy .tdy-delta.is-flat { background: #efede6; color: var(--t-muted); }
+
+/* ───── cards grid ───── */
+html body .adm-root .tdy .tdy-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+html body .adm-root .tdy .tdy-grid-b { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 1100px) { html body .adm-root .tdy .tdy-grid, html body .adm-root .tdy .tdy-grid-b { grid-template-columns: 1fr; } }
+html body .adm-root .tdy .tdy-card { background: var(--t-card); border: 1px solid var(--t-line); border-radius: 16px; padding: 20px 22px; box-shadow: var(--t-shadow); min-width: 0; }
+html body .adm-root .tdy .tdy-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+html body .adm-root .tdy .tdy-card-head > div > div:not(.tdy-h2) { margin: 4px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--t-muted); }
+html body .adm-root .tdy .tdy-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 4px 0; font-size: 13px; font-weight: 700; color: #b8780a; white-space: nowrap; line-height: 1.3; }
+html body .adm-root .tdy .tdy-link svg { transition: transform .15s ease; }
+html body .adm-root .tdy .tdy-link:hover svg { transform: translateX(3px); }
+
+/* ───── chart ───── */
+html body .adm-root .tdy .tdy-chart-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+html body .adm-root .tdy .tdy-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 11px; background: #f1efe8; border: 1px solid var(--t-line); }
+html body .adm-root .tdy .tdy-seg button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; line-height: 1.3; color: var(--t-muted); }
+html body .adm-root .tdy .tdy-seg button.is-on { background: #fff; color: var(--t-ink); box-shadow: 0 1px 3px rgba(25, 60, 50, .14); }
+html body .adm-root .tdy .tdy-seg button:hover:not(.is-on) { color: var(--t-ink); }
+html body .adm-root .tdy .tdy-seg-sm button { padding: 6px 10px; }
+html body .adm-root .tdy .tdy-chart-sum { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 16px 0 10px; }
+html body .adm-root .tdy .tdy-chart-sum strong { font-family: var(--adm-font-display); font-size: 30px; font-weight: 500; line-height: 1; color: var(--t-ink); }
+html body .adm-root .tdy .tdy-chart-sum span { font-size: 13px; color: var(--t-muted); }
+html body .adm-root .tdy .tdy-plot { position: relative; display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 8px; }
+html body .adm-root .tdy .tdy-axis { display: flex; flex-direction: column; justify-content: space-between; height: 200px; font-size: 11px; color: #9aa39c; text-align: right; line-height: 1; }
+html body .adm-root .tdy .tdy-bars { display: grid; gap: 6px; height: 200px; align-items: end; border-bottom: 1px solid var(--t-line);
+  background: repeating-linear-gradient(to top, transparent 0, transparent 99px, #efede6 99px, #efede6 100px); }
+html body .adm-root .tdy .tdy-bar-col { position: relative; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; outline: none; }
+html body .adm-root .tdy .tdy-bar { display: block; width: 100%; min-height: 3px; border-radius: 6px 6px 2px 2px; background: linear-gradient(180deg, #2b5d4d 0%, var(--t-forest) 100%); transition: filter .15s ease, height .4s ease; }
+html body .adm-root .tdy .tdy-bar.is-zero { height: 3px; background: #e7e4da; }
+html body .adm-root .tdy .tdy-bar.is-peak { background: linear-gradient(180deg, #f0b23e 0%, var(--t-amber) 100%); }
+html body .adm-root .tdy .tdy-bar-col:hover .tdy-bar, html body .adm-root .tdy .tdy-bar-col:focus-visible .tdy-bar { filter: brightness(1.18); }
+html body .adm-root .tdy .tdy-bar-x { position: absolute; bottom: -22px; left: 50%; transform: translateX(-50%); font-size: 10.5px; color: #9aa39c; white-space: nowrap; line-height: 1; }
+html body .adm-root .tdy .tdy-tip { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translate(-50%, 4px); z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 7px 10px; border-radius: 9px; background: var(--t-forest-3); color: rgba(255, 255, 255, .75); font-size: 11px; line-height: 1.2; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s ease, transform .12s ease; box-shadow: 0 8px 18px rgba(0, 0, 0, .2); }
+html body .adm-root .tdy .tdy-tip b { color: #fff; font-size: 13px; }
+html body .adm-root .tdy .tdy-bar-col:hover .tdy-tip, html body .adm-root .tdy .tdy-bar-col:focus-visible .tdy-tip { opacity: 1; transform: translate(-50%, 0); }
+html body .adm-root .tdy .tdy-bar-col:hover { cursor: default; }
+html body .adm-root .tdy .tdy-chart-empty { position: absolute; left: 54px; right: 0; top: 80px; margin: 0; text-align: center; font-size: 13px; color: var(--t-muted); }
+html body .adm-root .tdy .tdy-chart { padding-bottom: 24px; }
+
+/* ───── needs attention ───── */
+html body .adm-root .tdy .tdy-todo { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+html body .adm-root .tdy .tdy-todo-item { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 13px; border: 1px solid var(--t-line); background: #fcfbf8; text-align: left; color: var(--t-ink); transition: border-color .15s ease, background .15s ease, transform .15s ease; }
+html body .adm-root .tdy .tdy-todo-item:hover { border-color: var(--tone); background: #fff; transform: translateX(2px); }
+html body .adm-root .tdy .tdy-todo-icon { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; flex-shrink: 0; background: var(--tone-soft); color: var(--tone); }
+html body .adm-root .tdy .tdy-todo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+html body .adm-root .tdy .tdy-todo-text strong { font-size: 14px; font-weight: 500; line-height: 1.35; }
+html body .adm-root .tdy .tdy-todo-text strong b { font-weight: 800; font-size: 15px; color: var(--tone); }
+html body .adm-root .tdy .tdy-todo-text small { font-size: 12px; color: var(--t-muted); line-height: 1.3; }
+html body .adm-root .tdy .tdy-todo-action { display: inline-flex; align-items: center; gap: 4px; padding: 6px 11px; border-radius: 999px; background: var(--t-forest); color: #fff; font-size: 12.5px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+html body .adm-root .tdy .tdy-todo-item.tone-bad .tdy-todo-action { background: var(--t-bad); }
+html body .adm-root .tdy .tdy-allclear { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 12px; text-align: center; }
+html body .adm-root .tdy .tdy-allclear > span { width: 56px; height: 56px; border-radius: 18px; display: grid; place-items: center; background: var(--t-green-soft); color: #1f6b45; }
+html body .adm-root .tdy .tdy-allclear strong { font-size: 15px; color: var(--t-ink); }
+html body .adm-root .tdy .tdy-allclear > div { margin: 0; font-size: 13px; color: var(--t-muted); line-height: 1.5; }
+
+/* ───── coming up ───── */
+html body .adm-root .tdy .tdy-today-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; background: var(--t-amber-soft); color: #7a5208; font-size: 13px; line-height: 1.3; margin-bottom: 14px; }
+html body .adm-root .tdy .tdy-today-chip b { font-weight: 800; }
+html body .adm-root .tdy .tdy-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+html body .adm-root .tdy .tdy-timeline li { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 12px; transition: background .15s ease; }
+html body .adm-root .tdy .tdy-timeline li:hover { background: #faf9f5; }
+html body .adm-root .tdy .tdy-date-block { width: 50px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; padding: 6px 0; border-radius: 11px; background: var(--t-forest); color: #fff; line-height: 1; }
+html body .adm-root .tdy .tdy-date-block small { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #f3c87a; }
+html body .adm-root .tdy .tdy-date-block b { font-family: var(--adm-font-display); font-size: 21px; font-weight: 500; margin-top: 4px; }
+html body .adm-root .tdy .tdy-tl-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+html body .adm-root .tdy .tdy-tl-text strong { font-size: 14px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html body .adm-root .tdy .tdy-tl-text small { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--t-muted); line-height: 1.3; }
+html body .adm-root .tdy .tdy-empty-mini { display: flex; align-items: center; gap: 10px; padding: 16px; border-radius: 12px; border: 1px dashed #d8d4c7; color: var(--t-muted); font-size: 13.5px; line-height: 1.4; }
+html body .adm-root .tdy .tdy-empty-mini svg { color: #b8b2a2; }
+
+/* ───── content & marketing ───── */
+html body .adm-root .tdy .tdy-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+html body .adm-root .tdy .tdy-tile { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 12px; align-items: center; padding: 14px; border-radius: 13px; border: 1px solid #ece9e0; background: #faf9f5; text-align: left; color: var(--t-ink); transition: background .15s ease, border-color .15s ease, transform .15s ease; }
+html body .adm-root .tdy .tdy-tile svg { grid-row: 1 / 3; width: 38px; height: 38px; padding: 9px; border-radius: 11px; background: #fff; color: #b8780a; border: 1px solid #efe7d3; }
+html body .adm-root .tdy .tdy-tile b { font-family: var(--adm-font-display); font-size: 24px; font-weight: 500; line-height: 1; }
+html body .adm-root .tdy .tdy-tile span { font-size: 12.5px; color: var(--t-muted); line-height: 1.3; }
+html body .adm-root .tdy .tdy-tile:hover { background: #fff; border-color: var(--t-amber); transform: translateY(-2px); }
+html body .adm-root .tdy .tdy-cta-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+
+html body .adm-root .tdy .tdy-tip { margin: 0; }
+@media (prefers-reduced-motion: reduce) { html body .adm-root .tdy * { transition: none !important; } }

@@ -44,6 +44,38 @@ export class AdminOverviewController {
     return {customers, orders, posts, inquiries};
   }
 
+  /**
+   * Daily series for the dashboard charts: the last 28 venue days (America/Chicago), oldest first.
+   * The dashboard shows the last 14 and compares them with the 14 before. Read-only aggregates.
+   * Timestamps are stored as UTC without a zone, so they are converted UTC -> venue time first.
+   */
+  private async trend(now: Date, safe: <T>(fn: () => Promise<T>, fallback: T) => Promise<T>) {
+    const DAYS = 28;
+    const from = new Date(now.getTime() - (DAYS + 1) * 86400000);
+    const days = Array.from({length: DAYS}, (_, i) => venueDay(new Date(now.getTime() - (DAYS - 1 - i) * 86400000)));
+    type Row = {d: string; n: bigint | number; amt?: bigint | number | null};
+    const series = (rows: Row[], key: 'n' | 'amt' = 'n') => {
+      const map = new Map(rows.map(r => [r.d, Number(r[key] ?? 0)]));
+      return days.map(d => map.get(d) ?? 0);
+    };
+    const local = (col: string) => `to_char((${col}) AT TIME ZONE 'UTC' AT TIME ZONE '${VENUE_TZ}', 'YYYY-MM-DD')`;
+    const [orders, inquiries, customers, subscribers] = await Promise.all([
+      safe(() => this.db.$queryRawUnsafe<Row[]>(`SELECT ${local('COALESCE("paidAt","updatedAt")')} d, count(*)::bigint n, COALESCE(SUM("dueNowAmount"),0)::bigint amt
+        FROM "Order" WHERE status IN ('PAID','PARTIALLY_PAID') AND COALESCE("paidAt","updatedAt") >= $1 GROUP BY 1`, from), [] as Row[]),
+      safe(() => this.db.$queryRawUnsafe<Row[]>(`SELECT ${local('"createdAt"')} d, count(*)::bigint n FROM "Inquiry" WHERE "createdAt" >= $1 GROUP BY 1`, from), [] as Row[]),
+      safe(() => this.db.$queryRawUnsafe<Row[]>(`SELECT ${local('"createdAt"')} d, count(*)::bigint n FROM "Customer" WHERE "createdAt" >= $1 AND "mergedIntoId" IS NULL GROUP BY 1`, from), [] as Row[]),
+      safe(() => this.db.$queryRawUnsafe<Row[]>(`SELECT ${local('"createdAt"')} d, count(*)::bigint n FROM "Subscriber" WHERE "createdAt" >= $1 GROUP BY 1`, from), [] as Row[]),
+    ]);
+    return {
+      days,
+      revenueCents: series(orders, 'amt'),
+      paidOrders: series(orders),
+      inquiries: series(inquiries),
+      newCustomers: series(customers),
+      newSubscribers: series(subscribers),
+    };
+  }
+
   private async compute() {
     const now = new Date();
     const today = venueDay(now);
@@ -78,8 +110,11 @@ export class AdminOverviewController {
         ORDER BY 2 ASC LIMIT 6`, [] as Array<{orderId: string; startAt: Date; service: string | null; customer: string | null}>),
     ]);
 
+    const trend = await this.trend(now, safe);
+
     return {
       generatedAt: now.toISOString(),
+      trend,
       attention: {newInquiries, openSupport, pendingOrders, failedOrders, failedEmails},
       content: {scheduledPosts, draftPosts},
       business: {revenueMonthCents: revenueMonth, paidOrdersMonth, activeSubscriptions: activeSubs, newCustomers30, subscribers, currency: 'usd'},

@@ -26,7 +26,7 @@ export type SettingDef = {
 export type SettingGroup = {id: string; label: string; description: string};
 
 export const SETTING_GROUPS: SettingGroup[] = [
-  {id: 'payments', label: 'Payments (Stripe)', description: 'Keys from Stripe Dashboard → Developers → API keys and Webhooks. Secret and publishable keys must be the same mode (live or test).'},
+  {id: 'payments', label: 'Payments (Stripe)', description: 'Stripe mode switches the whole site between real payments (live keys, live database) and testing (test keys, a separate test database, Kisi door access off). Keys come from Stripe Dashboard → Developers → API keys and Webhooks; keep live keys in the live fields and test keys in the test fields.'},
   {id: 'email', label: 'Email sending', description: 'The mailbox notifications are sent from. For Gmail use smtp.gmail.com, port 465, the full address as user, and a Google App Password (not your normal password).'},
   {id: 'notifications', label: 'Who receives notifications', description: 'Team addresses that receive new inquiries, finance alerts and customer replies.'},
   {id: 'access', label: 'Door access (Kisi) and Workspace', description: 'Kisi API key and the switches for automatic door access and live monitoring.'},
@@ -40,9 +40,14 @@ export const SETTING_GROUPS: SettingGroup[] = [
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 export const SETTINGS: SettingDef[] = [
+  {key: 'STRIPE_MODE', group: 'payments', label: 'Stripe mode', help: 'Live = real payments. Test = Stripe test cards, a separate test database (live data is never touched) and Kisi door access off. Switching restarts the API for about 10 seconds.', kind: 'text', pattern: /^(live|test)$/, patternHint: 'must be live or test'},
   {key: 'STRIPE_SECRET_KEY', group: 'payments', label: 'Secret key', help: 'Starts with sk_live_ (real payments) or sk_test_ (test cards). Restricted keys (rk_) also work.', kind: 'secret', pattern: /^(sk|rk)_(live|test)_[A-Za-z0-9]{16,240}$/, patternHint: 'must start with sk_live_, sk_test_, rk_live_ or rk_test_'},
   {key: 'STRIPE_PUBLISHABLE_KEY', group: 'payments', label: 'Publishable key', help: 'Starts with pk_live_ or pk_test_. Shown to browsers by design.', kind: 'text', pattern: /^pk_(live|test)_[A-Za-z0-9]{16,240}$/, patternHint: 'must start with pk_live_ or pk_test_'},
   {key: 'STRIPE_WEBHOOK_SECRET', group: 'payments', label: 'Webhook signing secret', help: 'Starts with whsec_. From the webhook endpoint pointing to /api/webhooks/stripe/.', kind: 'secret', pattern: /^whsec_[A-Za-z0-9+/=]{16,240}$/, patternHint: 'must start with whsec_'},
+
+  {key: 'STRIPE_TEST_SECRET_KEY', group: 'payments', label: 'Test secret key', help: 'Used only in test mode. Starts with sk_test_ (or rk_test_).', kind: 'secret', pattern: /^(sk|rk)_test_[A-Za-z0-9]{16,240}$/, patternHint: 'must start with sk_test_ or rk_test_'},
+  {key: 'STRIPE_TEST_PUBLISHABLE_KEY', group: 'payments', label: 'Test publishable key', help: 'Used only in test mode. Starts with pk_test_.', kind: 'text', pattern: /^pk_test_[A-Za-z0-9]{16,240}$/, patternHint: 'must start with pk_test_'},
+  {key: 'STRIPE_TEST_WEBHOOK_SECRET', group: 'payments', label: 'Test webhook signing secret', help: 'Used only in test mode. From the test-mode webhook endpoint for /api/webhooks/stripe/. Starts with whsec_.', kind: 'secret', pattern: /^whsec_[A-Za-z0-9+/=]{16,240}$/, patternHint: 'must start with whsec_'},
 
   {key: 'SMTP_HOST', group: 'email', label: 'SMTP server', help: 'For Gmail: smtp.gmail.com', kind: 'text', pattern: /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/, patternHint: 'must be a host name like smtp.gmail.com'},
   {key: 'SMTP_PORT', group: 'email', label: 'SMTP port', help: '465 (SSL) or 587 (STARTTLS).', kind: 'int', min: 1, max: 65535},
@@ -96,7 +101,7 @@ export const SETTINGS: SettingDef[] = [
 const BY_KEY = new Map(SETTINGS.map(s => [s.key, s]));
 
 /** Bootstrap configuration that must never be readable or writable through the API. */
-export const LOCKED_KEYS = ['DATABASE_URL', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'JWT_SECRET', 'SETTINGS_ENCRYPTION_KEY', 'SETTINGS_VAULT_PATH', 'SUPER_ADMIN_EMAILS', 'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'PORT', 'HOST', 'NODE_ENV', 'UPLOAD_DIR', 'MAIL_CAPTURE_DIR', 'WORKSPACE_CLONE_REFERENCE_PATH', 'SWAGGER_ENABLED', 'INVENTORY_CHECKOUT_ENFORCEMENT'];
+export const LOCKED_KEYS = ['DATABASE_URL', 'DATABASE_URL_TEST', 'DATABASE_URL_LIVE', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'JWT_SECRET', 'SETTINGS_ENCRYPTION_KEY', 'SETTINGS_VAULT_PATH', 'SUPER_ADMIN_EMAILS', 'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'PORT', 'HOST', 'NODE_ENV', 'UPLOAD_DIR', 'MAIL_CAPTURE_DIR', 'WORKSPACE_CLONE_REFERENCE_PATH', 'SWAGGER_ENABLED', 'INVENTORY_CHECKOUT_ENFORCEMENT'];
 
 export const isManageable = (key: string) => BY_KEY.has(key) && !LOCKED_KEYS.includes(key);
 export const settingDef = (key: string) => BY_KEY.get(key);
@@ -165,6 +170,8 @@ export function crossCheck(effective: Record<string, string | undefined>) {
   const sk = effective.STRIPE_SECRET_KEY, pk = effective.STRIPE_PUBLISHABLE_KEY;
   const mode = (v?: string) => v ? (/_live_/.test(v) ? 'live' : /_test_/.test(v) ? 'test' : null) : null;
   if (sk && pk && mode(sk) !== mode(pk)) throw new SettingError('STRIPE_PUBLISHABLE_KEY', 'must be the same mode (live or test) as the secret key');
+  /* The live fields hold live keys; test keys live in the test fields and are chosen by Stripe mode. */
+  if (sk && mode(sk) === 'test' && effective.STRIPE_TEST_SECRET_KEY) throw new SettingError('STRIPE_SECRET_KEY', 'should hold the live key now that test keys have their own fields; switch Stripe mode to test instead');
   if (effective.KISI_LIVE_WRITES === 'true' && !effective.KISI_API_KEY) throw new SettingError('KISI_LIVE_WRITES', 'needs a Kisi API key first');
   if (!effective.FRONTEND_URL) throw new SettingError('FRONTEND_URL', 'is required');
 }

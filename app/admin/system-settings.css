@@ -44,3 +44,16 @@
 .sys-note { display: flex; gap: 6px; align-items: flex-start; margin: 0; padding: 8px 10px; border-radius: 10px; background: #fbefd0; color: #6a4a07; font-size: 13px; }
 .sys-error { margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdeceb; color: #8a1f15; font-size: 13px; }
 @media (max-width: 760px) { .sys-row { grid-template-columns: minmax(0, 1fr); } .sys-savebar { bottom: 8px; } }
+
+/* Stripe mode card */
+.sys-mode { border-width: 2px; }
+.sys-mode-test { border-color: #d97706; background: #fffaf0; }
+.sys-mode-chip { align-self: flex-start; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; letter-spacing: .06em; }
+.sys-mode-chip-live { background: #def2e5; color: #14522f; }
+.sys-mode-chip-test { background: #b45309; color: #fff; }
+.sys-mode-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.sys-mode-option { display: grid; gap: 4px; padding: 14px 16px; border: 2px solid #e3ddcf; border-radius: 14px; background: #fff; text-align: left; font: inherit; color: #193c32; cursor: pointer; }
+.sys-mode-option strong { font-size: 16px; }
+.sys-mode-option span { font-size: 13px; color: #59665f; line-height: 1.45; }
+.sys-mode-option.is-chosen { border-color: #193c32; box-shadow: 0 0 0 3px rgba(25,60,50,.12); }
+.sys-mode-option:disabled { opacity: .6; cursor: not-allowed; }

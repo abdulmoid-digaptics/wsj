@@ -15,6 +15,7 @@ import {audit} from './admin';
 import {frontendOrigins} from './origins';
 import {CURRENCY,PLAN_CATALOG,publicCatalog,resolveBookingTotal,UnknownAddOnError,type PlanId} from './pricing-catalog';
 import {PaymentClient} from './payments';
+import {stripeWebhookSecret} from './stripe-mode';
 import {BillingWebhookService} from './billing';
 import {enqueueFinanceNotification, MailService, OutboxService} from './mail';
 
@@ -122,7 +123,7 @@ export class StripeWebhookController {
  // high ceiling, not a rate limit on legitimate Stripe delivery.
  @Post('stripe') @Throttle({default:{limit:600,ttl:60000}})
  async handle(@Req() req:Request&{rawBody?:Buffer},@Headers('stripe-signature') signature:string|undefined,@Res() res:Response){
-  const secret=process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  const secret=stripeWebhookSecret();
   if(!secret||!signature||!req.rawBody)return res.status(400).json({message:'Webhook not configured or signature missing'});
   let event:Stripe.Event;
   try{event=this.payments.client().webhooks.constructEvent(req.rawBody,signature,secret);}

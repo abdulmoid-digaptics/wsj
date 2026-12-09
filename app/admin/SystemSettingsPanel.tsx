@@ -13,7 +13,9 @@ import './system-settings.css';
 
 type Setting = {key: string; label: string; help: string; kind: string; min: number | null; max: number | null; secret: boolean; source: 'dashboard' | 'env' | 'unset'; envFallback: boolean; configured: boolean; value: string | null; updatedAt: string | null; updatedBy: string | null};
 type Group = {id: string; label: string; description: string; settings: Setting[]};
-type Overview = {enabled: boolean; reason?: string; warning?: string | null; restartManaged: boolean; groups: Group[]; locked: Array<{key: string; configured: boolean}>};
+type StripeState = {active: 'live' | 'test'; requested: 'live' | 'test'; error: string | null; testMissing: string[]};
+type Overview = {enabled: boolean; reason?: string; warning?: string | null; restartManaged: boolean; stripe?: StripeState; groups: Group[]; locked: Array<{key: string; configured: boolean}>};
+const MISSING_LABEL: Record<string, string> = {STRIPE_TEST_SECRET_KEY: 'Test secret key', STRIPE_TEST_PUBLISHABLE_KEY: 'Test publishable key', STRIPE_TEST_WEBHOOK_SECRET: 'Test webhook signing secret', DATABASE_URL_TEST: 'Test database (DATABASE_URL_TEST on the server)'};
 type Draft = Record<string, string | null>;
 
 const TESTS: Record<string, {target: 'smtp' | 'stripe' | 'kisi' | 'r2'; label: string}> = {payments: {target: 'stripe', label: 'Check Stripe connection'}, email: {target: 'smtp', label: 'Send me a test email'}, access: {target: 'kisi', label: 'Check Kisi key'}, storage: {target: 'r2', label: 'Check R2 bucket'}};
@@ -90,11 +92,30 @@ export default function SystemSettingsPanel({onUnauthorized}: {onUnauthorized: (
     {!data.enabled && <div className="sys-alert sys-bad" role="alert"><Lock size={18}/><div><strong>Read-only</strong><p>{data.reason}</p></div></div>}
     {data.warning && <div className="sys-alert sys-warn" role="alert"><AlertTriangle size={18}/><div><strong>Attention</strong><p>{data.warning}</p></div></div>}
 
+    {data.stripe && (() => {
+      const st = data.stripe, chosen = (draft.STRIPE_MODE as 'live' | 'test' | undefined) ?? st.requested;
+      const pick = (mode: 'live' | 'test') => setDraft(d => { const next = {...d}; if (mode === st.requested) delete next.STRIPE_MODE; else next.STRIPE_MODE = mode; return next; });
+      const testBlocked = st.testMissing.filter(k => !(k in draft && draft[k]));
+      return <article className={'sys-group sys-mode sys-mode-' + st.active} aria-labelledby="sys-mode-title">
+        <div className="sys-group-head"><div><h3 id="sys-mode-title">Stripe mode</h3><p>Switch the whole site between real payments and testing. Live keys stay stored while you test, so switching back is one click.</p></div>
+          <span className={'sys-mode-chip sys-mode-chip-' + st.active}>{st.active === 'test' ? 'TEST MODE IS ON' : 'LIVE'}</span></div>
+        {st.error && <div className="sys-alert sys-bad" role="alert"><AlertTriangle size={18}/><div><strong>Test mode could not start</strong><p>{st.error}</p></div></div>}
+        <div className="sys-mode-options" role="radiogroup" aria-label="Stripe mode">
+          <button type="button" role="radio" aria-checked={chosen === 'live'} className={'sys-mode-option' + (chosen === 'live' ? ' is-chosen' : '')} disabled={!data.enabled} onClick={() => pick('live')}>
+            <strong>Live</strong><span>Real payments with the live Stripe keys.</span><span>Live database. Kisi door access as configured.</span></button>
+          <button type="button" role="radio" aria-checked={chosen === 'test'} className={'sys-mode-option' + (chosen === 'test' ? ' is-chosen' : '')} disabled={!data.enabled} onClick={() => pick('test')}>
+            <strong>Test</strong><span>Stripe test cards only (e.g. 4242 4242 4242 4242). No real money moves.</span><span>Separate test database: live orders and customers are never touched. Kisi door access off. Real customers cannot pay while this is on.</span></button>
+        </div>
+        {chosen === 'test' && testBlocked.length > 0 && <p className="sys-note"><AlertTriangle size={14}/>Before test mode can start, add: {testBlocked.map(k => MISSING_LABEL[k] || k).join(', ')}.</p>}
+        {chosen !== st.requested && <p className="sys-note"><AlertTriangle size={14}/>Press “Review and save” below to switch to {chosen === 'test' ? 'TEST' : 'LIVE'} mode. The API restarts for about 10 seconds.</p>}
+      </article>;
+    })()}
+
     {data.groups.map(group => <article key={group.id} className="sys-group" aria-labelledby={'sys-g-' + group.id}>
       <div className="sys-group-head"><div><h3 id={'sys-g-' + group.id}>{group.label}</h3><p>{group.description}</p></div>
         {TESTS[group.id] && <button type="button" className="adm-button adm-secondary" disabled={!!testing || changed.length > 0} title={changed.length ? 'Save or discard changes first' : undefined} onClick={() => void runTest(TESTS[group.id].target)}>{testing === TESTS[group.id].target ? <RefreshCw size={16} className="adm-spin"/> : <Send size={16}/>}{TESTS[group.id].label}</button>}
       </div>
-      <div className="sys-rows">{group.settings.map(s => {
+      <div className="sys-rows">{group.settings.filter(s => s.key !== 'STRIPE_MODE').map(s => {
         const pending = s.key in draft, cleared = pending && draft[s.key] === null, id = 'sys-' + s.key;
         return <div key={s.key} className={'sys-row' + (pending ? ' is-pending' : '')}>
           <div className="sys-meta">
@@ -137,6 +158,7 @@ export default function SystemSettingsPanel({onUnauthorized}: {onUnauthorized: (
         <h2 id="sys-confirm-title">Confirm with your password</h2>
         <p>These settings will be checked with each provider, encrypted and applied{data.restartManaged ? '. The API restarts for about 10 seconds; checkout is briefly unavailable.' : '. Restart the API afterwards.'} All super admins get an email about this change.</p>
         <ul className="sys-change-list">{changed.map(k => <li key={k}>{draft[k] === null ? <RotateCcw size={14}/> : <CheckCircle2 size={14}/>}{byKey.get(k)?.label || k}{draft[k] === null ? ' (remove)' : ''}</li>)}</ul>
+        {'STRIPE_MODE' in draft && <p className="sys-note"><AlertTriangle size={14}/>{draft.STRIPE_MODE === 'test' ? 'Switching to TEST mode: checkout uses Stripe test cards, the site uses the test database and Kisi door access is turned off. Real customers cannot pay until you switch back to live.' : 'Switching to LIVE mode: real payments resume with the live keys and the live database.'}</p>}
         {changed.some(k => k.startsWith('STRIPE_')) && <p className="sys-note"><AlertTriangle size={14}/>Changing Stripe keys switches where payments go. Make sure the webhook secret matches the same Stripe account and mode.</p>}
         <label className="adm-field"><span>Your password</span><input ref={passwordRef} type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required/></label>
         {saveError && <p className="sys-error" role="alert">{saveError}</p>}

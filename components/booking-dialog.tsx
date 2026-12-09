@@ -622,6 +622,13 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
   const plan = useMemo(() => detail?.plans.find(entry => entry.slug === s.planSlug) ?? null, [detail, s.planSlug]);
   /* Bronze/Silver/Gold pick all their days now; Platinum picks a start date. */
   const cowork = useMemo(() => coworkAllowance(plan?.metadata), [plan]);
+  /* Stripe test mode (Admin → System settings): tell the buyer no real charge happens. */
+  const [testMode, setTestMode] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    fetch(apiUrl('/public/site-mode'), {cache: 'no-store'}).then(r => (r.ok ? r.json() : null)).then((b: {stripeMode?: string} | null) => { if (alive) setTestMode(b?.stripeMode === 'test'); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
   const currency = plan?.currency ?? detail?.currency ?? 'usd';
   /* Package-level attachments win over the service library, exactly as the
      server resolves them when it prices the selection. */
@@ -1328,6 +1335,7 @@ export function BookingDialog({service, plan: preselectedPlan, onClose}: {servic
 
               {step === 'checkout' && (
                 <>
+                  {testMode && <p className="bk-fallback-banner" role="note"><strong>Test mode:</strong> payments are not real. Use a Stripe test card such as 4242 4242 4242 4242, any future date and any CVC.</p>}
                   <div className="bk-field">
                     <label className="bk-label" htmlFor="bk-email">
                       Email address

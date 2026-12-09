@@ -101,3 +101,9 @@ html body .adm-root .adm-page-heading { margin-bottom: 18px !important; align-it
 html body .adm-root .adm-page-heading p { font-size: 14px !important; }
 
 html body .adm-root .adm-qf .adm-qf-section { cursor: default !important; padding: 10px 12px 4px !important; font-size: 11px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--adm-muted) !important; background: transparent !important; }
+
+/* Stripe test mode banner (AdminNav) */
+.adm-testmode-banner { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9999; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 32px); padding: 9px 16px; border-radius: 999px; background: #b45309; color: #fff; font-size: 13px; line-height: 1.35; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.adm-testmode-banner strong { letter-spacing: .06em; white-space: nowrap; }
+.adm-testmode-banner span { opacity: .95; }
+@media (max-width: 720px) { .adm-testmode-banner span { display: none; } }

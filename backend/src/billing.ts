@@ -20,6 +20,7 @@ import Stripe from 'stripe';
 import {Db, AuthGuard, Roles, parsePagination} from './core';
 import {ValidatedBody, ValidatedQuery} from './validation';
 import {PaymentClient} from './payments';
+import {stripePublishableKey} from './stripe-mode';
 import {frontendOrigins} from './origins';
 import {clearCatalogCache} from './catalog-cache';
 import {OutboxService, enqueueFinanceNotification, issueToken, tokenLink} from './mail';
@@ -641,7 +642,7 @@ export class BillingService {
       status: 'pending_payment' as const,
       checkoutUrl: session.url,
       /* Only the publishable key ever reaches the browser. */
-      ...(dto.embedded ? {clientSecret: session.client_secret, publishableKey: (process.env.STRIPE_PUBLISHABLE_KEY || '').trim()} : {}),
+      ...(dto.embedded ? {clientSecret: session.client_secret, publishableKey: stripePublishableKey()} : {}),
       receiptProof,
       summary: this.orderSummary(saved),
     };

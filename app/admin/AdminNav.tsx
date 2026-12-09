@@ -31,6 +31,18 @@ const SYN: Record<string, string> = {'crm-webhooks': 'crm gohighlevel ghl highle
 
 export const navLabel = (r: NavResource) => RENAME[r.key] || r.label;
 
+/** Shown on every admin screen while Stripe test mode is on (System settings → Payments → Stripe mode). */
+function TestModeBanner() {
+  const [test, setTest] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    request<{stripeMode: string}>('/public/site-mode').then(r => { if (alive) setTest(r.stripeMode === 'test'); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+  if (!test) return null;
+  return <div role="status" className="adm-testmode-banner"><CreditCard size={15} /><strong>TEST MODE</strong><span>Stripe test cards, separate test database, Kisi door access off. Changes made now stay in the test database.</span></div>;
+}
+
 export function AdminNav({resources, active, role, onNavigate, badges = {}}: {resources: NavResource[]; active: string; role: string; onNavigate: (key: string) => void; badges?: Record<string, number>}) {
   const [advanced, setAdvanced] = useState(false);
   const [closed, setClosed] = useState<Record<string, boolean>>({});
@@ -54,6 +66,7 @@ export function AdminNav({resources, active, role, onNavigate, badges = {}}: {re
 
   return (
     <>
+      <TestModeBanner />
       <button type="button" className="adm-quickfind" onClick={() => setPalette(true)} aria-keyshortcuts="Control+K">
         <Search size={16} /><span>Search</span><kbd>Ctrl K</kbd>
       </button>

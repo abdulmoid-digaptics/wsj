@@ -16,6 +16,7 @@ import {BadRequestException, ConflictException, Inject, Injectable, NotFoundExce
 import {randomUUID} from 'node:crypto';
 import Stripe from 'stripe';
 import {Db} from './core';
+import {stripePublishableKey} from './stripe-mode';
 import {customerPayload, emitCrmWebhook, splitName} from './crm-webhooks';
 import {PaymentClient} from './payments';
 import {OutboxService} from './mail';
@@ -212,7 +213,7 @@ export class CardService {
     const profile = await this.profileFor(accountId, profileId);
     const stripeCustomerId = await this.ensureStripeCustomer(profile);
     const intent = await this.stripe().setupIntents.create({customer: stripeCustomerId, usage: 'off_session', allowed_payment_method_types: ['card'], metadata: {customerId: profile.id}});
-    return {setupIntentId: intent.id, clientSecret: intent.client_secret, publishableKey: (process.env.STRIPE_PUBLISHABLE_KEY || '').trim(), profileId: profile.id};
+    return {setupIntentId: intent.id, clientSecret: intent.client_secret, publishableKey: stripePublishableKey(), profileId: profile.id};
   }
 
   /**

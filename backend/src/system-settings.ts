@@ -20,6 +20,7 @@ import {Throttle} from '@nestjs/throttler';
 import {IsIn, IsObject, IsString, MaxLength, MinLength} from 'class-validator';
 import {compare} from 'bcryptjs';
 import Stripe from 'stripe';
+import {stripeMode, stripeModeError, testModeMissing} from './stripe-mode';
 import {AuthGuard, Db, Roles} from './core';
 import {ValidatedBody} from './validation';
 import {MailService} from './mail';
@@ -109,8 +110,9 @@ export class SystemSettingsService {
     return {
       enabled,
       ...(enabled ? {} : {reason: 'SETTINGS_ENCRYPTION_KEY is not configured on the server. Settings are read-only until it is added.'}),
-      warning: readError || state.bootError,
+      warning: readError || state.bootError || stripeModeError(),
       restartManaged: process.env.pm_id !== undefined,
+      stripe: {active: stripeMode(), requested: process.env.STRIPE_MODE === 'test' ? 'test' : 'live', error: stripeModeError(), testMissing: testModeMissing()},
       groups: SETTING_GROUPS.map(group => ({
         ...group,
         settings: SETTINGS.filter(s => s.group === group.id).map(s => ({
@@ -161,6 +163,16 @@ export class SystemSettingsService {
       const touched = (keys: string[]) => keys.some(k => k in changes && effective[k]);
       const checks: string[] = [];
       if (touched(STRIPE_KEYS)) checks.push('Stripe: ' + await providerChecks.stripe(effective));
+      /* Stripe mode switch: refuse a switch the site could not actually run in. */
+      const toMode = 'STRIPE_MODE' in changes ? (effective.STRIPE_MODE === 'test' ? 'test' : 'live') : null;
+      if (toMode === 'test' || touched(['STRIPE_TEST_SECRET_KEY'])) {
+        if (toMode === 'test') { const missing = testModeMissing(effective); if (missing.length) throw new BadRequestException('Test mode cannot be switched on yet. Missing: ' + missing.join(', ') + '. Add the test keys here; the test database (DATABASE_URL_TEST) is set on the server.'); }
+        if (effective.STRIPE_TEST_SECRET_KEY) checks.push('Stripe test key: ' + await providerChecks.stripe({STRIPE_SECRET_KEY: effective.STRIPE_TEST_SECRET_KEY}));
+      }
+      if (toMode === 'live') {
+        if (!/^(sk|rk)_live_/.test(effective.STRIPE_SECRET_KEY ?? '')) throw new BadRequestException('Live mode needs a live secret key (sk_live_) in Secret key.');
+        checks.push('Stripe live key: ' + await providerChecks.stripe(effective));
+      }
       if (touched(SMTP_KEYS)) checks.push('Email: ' + await providerChecks.smtp(effective));
       if (touched(['KISI_API_KEY'])) checks.push('Kisi: ' + await providerChecks.kisi(effective));
       if (touched(R2_KEYS)) checks.push('R2: ' + await providerChecks.r2(effective));

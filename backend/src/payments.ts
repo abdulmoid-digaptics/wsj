@@ -1,11 +1,13 @@
 import {Injectable,InternalServerErrorException} from '@nestjs/common';
 import Stripe from 'stripe';
+import {stripeSecretKey} from './stripe-mode';
 /** Production provider. No environment flag can select a fake transport. */
 @Injectable()
 export class PaymentClient {
  private cached?:{key:string;client:Stripe};
  client():Stripe {
-  const key=process.env.STRIPE_SECRET_KEY?.trim();
+  /* Live or test key, per Admin → System settings → Stripe mode. */
+  const key=stripeSecretKey();
   if(!key)throw new InternalServerErrorException('Payments are not configured');
   /* One client per key with a bounded timeout. The SDK retries network failures with the same
      idempotency key, so a retried POST cannot create a second charge. */

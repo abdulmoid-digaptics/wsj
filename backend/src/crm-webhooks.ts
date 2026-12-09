@@ -19,7 +19,7 @@ import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import {AuthGuard, Db, Roles} from './core';
 import {logEvent} from './redact';
-import {CRM_EMAIL_EVENTS, CRM_EVENTS, CRM_FIELD_INFO, CRM_SITE_VALUES, type CrmEmailEvent, type CrmEvent} from './crm-events';
+import {CRM_EMAIL_EVENTS, CRM_EVENTS, CRM_FIELD_INFO, CRM_SITE_VALUES, packageSheetName, type CrmEmailEvent, type CrmEvent} from './crm-events';
 export {CRM_EVENTS, CRM_EMAIL_EVENTS, type CrmEvent, type CrmEmailEvent};
 export const isEmailEvent = (t: string): t is CrmEmailEvent => t in CRM_EMAIL_EVENTS;
 export const isTrigger = (t: string): t is CrmTrigger => t === '*' || t in CRM_EVENTS || t in CRM_EMAIL_EVENTS;
@@ -373,6 +373,8 @@ export async function orderPayload(db: Db, orderId: string | null | undefined): 
   const o = await db.order.findUnique({where: {id: orderId}, include: {items: true, customer: {select: {id: true, email: true, name: true, phone: true, company: true, accountStatus: true, marketingOptIn: true}}}});
   if (!o) return null;
   const items = o.items.map(i => i.description + (i.quantity > 1 ? ' x' + i.quantity : ''));
+  /* Packages only (add-ons are extras, not a Packages-sheet row), named exactly as in the Packages sheet. */
+  const packageNames = [...new Set(o.items.map(i => ({m: (i.metadata ?? {}) as {slug?: string; serviceType?: string}, name: i.description})).filter(({m}) => m.slug && !m.slug.startsWith('addon-')).map(({m, name}) => packageSheetName(m.slug, m.serviceType, name)).filter(Boolean))];
   return {
     ...customerFields(o.customer, {name: o.contactName, email: o.contactEmail, phone: o.contactPhone}),
     order_id: o.id, order_status: o.status, order_type: o.mode === 'SUBSCRIPTION' ? 'subscription' : 'one_time',
@@ -381,6 +383,7 @@ export async function orderPayload(db: Db, orderId: string | null | undefined): 
     coupon_code: o.couponCode, payment_method: o.paymentMethod.toLowerCase(), items: items.join('; '), item_list: items, item_count: o.items.length,
     order_created_at: o.createdAt.toISOString(), paid_at: o.paidAt ? o.paidAt.toISOString() : '',
     auto_renew: o.mode === 'SUBSCRIPTION' ? 'on' : '',
+    subscription_type: packageNames[0] ?? '', subscription_types: packageNames,
     ...(await bookingFields(db, o)),
   };
 }
@@ -457,12 +460,12 @@ export async function emitBookingChanged(db: Db, orderId: string, change: {type:
 
 export async function subscriptionPayload(db: Db, subscriptionId: string | null | undefined): Promise<CrmPayload | null> {
   if (!subscriptionId) return null;
-  const s = await db.subscription.findUnique({where: {id: subscriptionId}, include: {plan: {select: {name: true, serviceType: true}}, customer: {select: {id: true, email: true, name: true, phone: true, company: true, accountStatus: true, marketingOptIn: true}}}});
+  const s = await db.subscription.findUnique({where: {id: subscriptionId}, include: {plan: {select: {name: true, serviceType: true, slug: true}}, customer: {select: {id: true, email: true, name: true, phone: true, company: true, accountStatus: true, marketingOptIn: true}}}});
   if (!s) return null;
   const meta = (s.metadata ?? {}) as {planName?: unknown};
   return {
     ...customerFields(s.customer),
-    subscription_id: s.id, plan_name: s.plan?.name || (typeof meta.planName === 'string' ? meta.planName : ''), service_type: s.plan?.serviceType || '',
+    subscription_id: s.id, plan_name: s.plan?.name || (typeof meta.planName === 'string' ? meta.planName : ''), subscription_type: packageSheetName(s.plan?.slug ?? (typeof (meta as {planSlug?: unknown}).planSlug === 'string' ? (meta as {planSlug: string}).planSlug : null), s.plan?.serviceType, s.plan?.name || (typeof meta.planName === 'string' ? meta.planName : '')), service_type: s.plan?.serviceType || '',
     subscription_status: s.stripeStatus, access_status: s.accessStatus, interval: s.interval.toLowerCase(), price: dollars(s.unitAmount * s.quantity), currency: s.currency.toUpperCase(),
     current_period_end: s.currentPeriodEnd ? s.currentPeriodEnd.toISOString() : '', cancel_at_period_end: s.cancelAtPeriodEnd, auto_renew: s.cancelAtPeriodEnd || s.stripeStatus === 'canceled' ? 'off' : 'on', cancel_at: s.cancelAt ? s.cancelAt.toISOString() : '', order_id: s.orderId,
   };
@@ -471,8 +474,8 @@ export async function subscriptionPayload(db: Db, subscriptionId: string | null 
 /** Example payloads used to teach each GoHighLevel trigger its fields. Marked test: true. */
 export function sampleCrmPayload(event: CrmEvent): CrmPayload {
   const person = {customer_id: 'test-customer-0001', email: 'webhook.test@workspacejunction.com', full_name: 'Webhook Test', first_name: 'Webhook', last_name: 'Test', phone: '+16305550100', company: 'Test Company LLC', account_status: 'ACTIVE', marketing_opt_in: false};
-  const order = {order_id: 'test-order-0001', order_status: 'PAID', order_type: 'subscription', amount: 199, amount_cents: 19900, subtotal: 199, discount: 0, tax: 0, currency: 'USD', recurring_amount: 199, recurring_interval: 'month', coupon_code: '', payment_method: 'stripe', items: 'Virtual Office Plus', item_list: ['Virtual Office Plus'], item_count: 1, order_created_at: '2026-12-05T15:00:00.000Z', paid_at: '2026-12-05T15:02:00.000Z'};
-  const sub = {subscription_id: 'test-subscription-0001', plan_name: 'Virtual Office Plus', service_type: 'virtual-office', subscription_status: 'active', access_status: 'ACTIVE', interval: 'month', price: 199, currency: 'USD', current_period_end: '2027-01-05T15:00:00.000Z', cancel_at_period_end: false, cancel_at: '', order_id: 'test-order-0001'};
+  const order = {order_id: 'test-order-0001', order_status: 'PAID', order_type: 'subscription', amount: 199, amount_cents: 19900, subtotal: 199, discount: 0, tax: 0, currency: 'USD', recurring_amount: 199, recurring_interval: 'month', coupon_code: '', payment_method: 'stripe', items: 'Virtual Office Plus', item_list: ['Virtual Office Plus'], item_count: 1, order_created_at: '2026-12-05T15:00:00.000Z', paid_at: '2026-12-05T15:02:00.000Z', subscription_type: 'Virtual Office Plus', subscription_types: ['Virtual Office Plus']};
+  const sub = {subscription_id: 'test-subscription-0001', plan_name: 'Virtual Office Plus', subscription_type: 'Virtual Office Plus', service_type: 'virtual-office', subscription_status: 'active', access_status: 'ACTIVE', interval: 'month', price: 199, currency: 'USD', current_period_end: '2027-01-05T15:00:00.000Z', cancel_at_period_end: false, cancel_at: '', order_id: 'test-order-0001'};
   const base: CrmPayload = {test: true};
   const booking = {service_types: ['coworking', 'dedicated', 'podcast-studio'], booking_types: ['coworking_days', 'dedicated_desk', 'time_slot'], booking_summary: 'Coworking days: Wed, Dec 9, 2026, Thu, Dec 10, 2026 | Dedicated desk: Mon, Dec 14, 2026 to Tue, Jan 12, 2027 | Podcast Studio - Solo: Fri, Dec 18, 2026, 10:00 AM CST (2 h)', coworking_days: ['2026-12-09', '2026-12-10', '2026-12-15'], coworking_days_text: 'Wed, Dec 9, 2026; Thu, Dec 10, 2026; Tue, Dec 15, 2026', coworking_days_count: 3, coworking_window_start: '2026-12-09', coworking_window_end: '2027-01-07', coworking_first_day: '2026-12-09', coworking_next_day: '2026-12-09', desk_start_date: '2026-12-14', desk_end_date: '2027-01-12', desk_start_text: 'Mon, Dec 14, 2026', desk_end_text: 'Tue, Jan 12, 2027', desk_days: 30, booking_service: 'Podcast Studio - Solo', booking_start: '2026-12-18T16:00:00.000Z', booking_start_text: 'Fri, Dec 18, 2026, 10:00 AM CST', booking_end: '2026-12-18T18:00:00.000Z', booking_end_text: 'Fri, Dec 18, 2026, 12:00 PM CST', booking_hours: 2};
   switch (event) {
@@ -480,7 +483,7 @@ export function sampleCrmPayload(event: CrmEvent): CrmPayload {
     case 'account.activated': return {...base, ...person, activated_at: '2026-12-05T15:10:00.000Z'};
     case 'checkout.started': return {...base, ...person, ...order, ...booking, order_status: 'PENDING', paid_at: '', checkout_status: 'pending_payment'};
     case 'checkout.abandoned': return {...base, ...person, ...order, ...booking, order_status: 'EXPIRED', paid_at: '', checkout_status: 'expired'};
-    case 'payment.succeeded': return {...base, ...person, ...order, ...booking, auto_renew: 'on', stripe_reference: 'cs_test_sample'};
+    case 'payment.succeeded': return {...base, ...person, ...order, ...booking, auto_renew: 'on', subscription_id: 'test-subscription-0001', access_status: 'ACTIVE', has_access: true, paid_until: '2027-01-05T15:00:00.000Z', stripe_reference: 'cs_test_sample'};
     case 'payment.failed': return {...base, ...person, ...order, order_status: 'FAILED', paid_at: '', failure_source: 'invoice', invoice_id: 'in_test_sample', amount_due: 199, plan_name: 'Virtual Office Plus', grace_ends_at: '2026-12-12T15:00:00.000Z'};
     case 'subscription.renewed': return {...base, ...person, ...sub, auto_renew: 'on', invoice_id: 'in_test_sample', amount_paid: 199, invoice_url: 'https://invoice.stripe.com/i/test'};
     case 'subscription.cancelled': return {...base, ...person, ...sub, auto_renew: 'off', subscription_status: 'canceled', cancel_at_period_end: true, cancel_at: '2027-01-05T15:00:00.000Z', cancellation_status: 'cancellation_scheduled'};
@@ -489,6 +492,7 @@ export function sampleCrmPayload(event: CrmEvent): CrmPayload {
     case 'newsletter.subscribed': return {...base, ...person, subscriber_id: 'test-subscriber-0001', signup_source: 'footer', confirmed_at: '2026-12-05T15:00:00.000Z'};
     case 'booking.confirmed': return {...base, ...person, ...order, ...booking};
     case 'booking.day_changed': return {...base, ...person, ...order, ...booking, coworking_days: ['2026-12-09', '2026-12-11', '2026-12-15'], coworking_days_text: 'Wed, Dec 9, 2026; Fri, Dec 11, 2026; Tue, Dec 15, 2026', change_type: 'coworking_day', changed_from: '2026-12-10', changed_to: '2026-12-11', changed_from_text: 'Thu, Dec 10, 2026', changed_to_text: 'Fri, Dec 11, 2026', changed_by: 'customer', changed_at: '2026-12-07T15:00:00.000Z'};
+    case 'subscription.access_changed': return {...base, ...person, ...sub, access_status: 'PAST_DUE', access_from: 'ACTIVE', access_to: 'PAST_DUE', access_reason: 'payment_failed', has_access: true, grace_ends_at: '2026-12-12T15:00:00.000Z', paid_until: '2027-01-05T15:00:00.000Z', latest_invoice_url: 'https://invoice.stripe.com/i/test', auto_renew: 'on'};
     case 'subscription.auto_renew_changed': return {...base, ...person, ...sub, cancel_at_period_end: true, auto_renew: 'off', auto_renew_changed_at: '2026-12-07T15:00:00.000Z', renews_on: '', access_ends_on: '2027-01-05T15:00:00.000Z'};
     case 'support.requested': return {...base, ...person, request_id: 'test-request-0001', request_type: 'GENERAL', subject: 'Test support request', message: 'Test message from the customer dashboard.', reference: ''};
   }

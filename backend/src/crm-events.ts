@@ -13,6 +13,7 @@ export const CRM_EVENTS = {
   'newsletter.subscribed': {env: 'CRM_WEBHOOK_NEWSLETTER_SUBSCRIBED', label: 'Newsletter subscribed', help: 'A newsletter sign-up was confirmed (double opt-in).'},
   'booking.confirmed': {env: 'CRM_WEBHOOK_BOOKING_CONFIRMED', label: 'Booking confirmed (days and times)', help: 'A paid order that books something: coworking days, a dedicated desk start date, or a studio / meeting room date and time. Every selected day and time is included.'},
   'booking.day_changed': {env: 'CRM_WEBHOOK_BOOKING_DAY_CHANGED', label: 'Booking day changed', help: 'A customer moved a coworking day or changed their dedicated desk start date. Includes the old and new date and all current days.'},
+  'subscription.access_changed': {env: 'CRM_WEBHOOK_SUBSCRIPTION_ACCESS', label: 'Access status changed', help: 'A subscription\'s access changed: PENDING, ACTIVE, PAST_DUE (payment failed, still in grace), SUSPENDED (grace over / unpaid / paused) or ENDED. Sent once per change with the old and new status and the reason.'},
   'subscription.auto_renew_changed': {env: 'CRM_WEBHOOK_SUBSCRIPTION_AUTO_RENEW', label: 'Auto-renew switched on or off', help: 'Auto-renew was turned off (subscription will end at the period end) or turned back on, by the customer, the team or in Stripe.'},
   'support.requested': {env: 'CRM_WEBHOOK_SUPPORT_REQUESTED', label: 'Support request', help: 'A customer sent a support, refund or account-closure request from the dashboard.'},
 } as const;
@@ -82,10 +83,93 @@ Object.assign(CRM_FIELD_INFO, {
   desk_start_date: 'Dedicated desk start date (YYYY-MM-DD)', desk_end_date: 'Dedicated desk last day (YYYY-MM-DD)', desk_start_text: 'Dedicated desk start date, readable', desk_end_text: 'Dedicated desk last day, readable', desk_days: 'Length of the desk reservation in days',
   booking_start: 'Start of the timed booking (ISO time)', booking_end: 'End of the timed booking (ISO time)', booking_start_text: 'Start of the timed booking, readable (Chicago time)', booking_end_text: 'End of the timed booking, readable', booking_hours: 'Length of the timed booking in hours', booking_service: 'What the timed booking is for',
   change_type: 'coworking_day or desk_start_date', changed_from: 'Old date (YYYY-MM-DD)', changed_to: 'New date (YYYY-MM-DD)', changed_from_text: 'Old date, readable', changed_to_text: 'New date, readable', changed_by: 'Who made the change', changed_at: 'When it was changed',
+  access_from: 'Access status before the change', access_to: 'Access status now', access_reason: 'Why it changed: first_payment, payment_received, payment_failed, grace_period_ended, unpaid, paused, subscription_ended, stripe_update', has_access: 'true while the customer may use the service (ACTIVE or PAST_DUE in grace)', grace_ends_at: 'Last day of grace after a failed payment', paid_until: 'End of the paid period', latest_invoice_url: 'Link to pay the latest invoice',
   auto_renew: 'on or off', auto_renew_changed_at: 'When auto-renew was switched', renews_on: 'Next renewal date when auto-renew is on', access_ends_on: 'Last day of access when auto-renew is off',
 });
 Object.assign(CRM_FIELD_INFO, {
   email_type: 'Which website email this is, e.g. password_reset', to_email: 'Address the email must go to', email_subject: 'Subject line written by the website', email_text: 'Full email text written by the website (plain text)', email_html: 'Full email in the website’s branded HTML design (use as the email body)', action_url: 'Main link in the email (sign-in, reset, pay, confirm…)', action_label: 'Short name of the main link', link_expires: 'How long the main link works',
   service_name: 'Booked service', when: 'Date and time of the booking', duration: 'Booking length', date: 'Date shown in the email', last_access: 'Last day of access', summary: 'Summary of the change', new_email_masked: 'New email address (partly hidden)', author_name: 'Team member who replied',
   invoice_number: 'Invoice number', invoice_pdf_url: 'Link to the invoice PDF', due_date: 'Invoice due date', reminder_stage: 'before_due, due_today or overdue', days_until_due: 'Days until due (negative when overdue)',
+});
+
+/* ───────────── Package names exactly as in the "Packages" sheet (subscription_type column) ───────────── */
+
+/**
+ * Catalog package slug → exact `subscription_type` value of the Packages sheet (Workspace Growth - Weekly
+ * Reports, Sheet 2). n8n / GoHighLevel match on this text, so it must stay character-for-character equal.
+ * Packages that are not in the sheet fall back to "<Service> - <Package name>".
+ */
+export const PACKAGE_SHEET_NAMES: Record<string, string> = {
+  'coworking-bronze': 'Coworking - Bronze',
+  'coworking-silver': 'Coworking - Silver',
+  'coworking-gold': 'Coworking - Gold',
+  'coworking-platinum': 'Coworking - Platinum',
+  'podcast-solo-starter': 'Podcast Studio - Solo Creator Studio (Starter Podcast Session)',
+  'podcast-solo-standard': 'Podcast Studio - Solo Creator Studio (Starter Podcast Session)',
+  'podcast-solo-production': 'Podcast Studio - Solo Creator Studio (Starter Podcast Session)',
+  'podcast-interview-starter': 'Podcast Studio - Interview Studio (Starter Podcast Session)',
+  'podcast-interview-standard': 'Podcast Studio - Interview Studio (Starter Podcast Session)',
+  'podcast-interview-production': 'Podcast Studio - Interview Studio (Starter Podcast Session)',
+  'podcast-panel-starter': 'Podcast Studio - Panel Podcast Studio (Starter Podcast Session)',
+  'podcast-panel-standard': 'Podcast Studio - Panel Podcast Studio (Starter Podcast Session)',
+  'podcast-panel-production': 'Podcast Studio - Panel Podcast Studio (Starter Podcast Session)',
+  'podcast-premium-starter': 'Podcast Studio - Premium Video Podcast Studio (Starter Podcast Session)',
+  'podcast-premium-standard': 'Podcast Studio - Premium Video Podcast Studio (Starter Podcast Session)',
+  'podcast-premium-production': 'Podcast Studio - Premium Video Podcast Studio (Starter Podcast Session)',
+  'dedicated-desk-performance': 'Dedicated Desk - Performance Dedicated Desk',
+  'dedicated-desk-classic': 'Dedicated Desk - Classic Dedicated Desk',
+  'virtual-office-plus': 'Virtual Office Plus',
+  'virtual-office-standard': 'Virtual Office',
+  'business-address-monthly': 'Business Address',
+  'mailbox-rental-30-days': 'Mailbox Rental',
+  'mailbox-prepay-7-months': 'Mailbox Rental',
+  'mailbox-prepay-12-months': 'Mailbox Rental',
+  'mailbox-rental-monthly-flex': 'Mailbox Rental',
+  'mailbox-rental-annual': 'Mailbox Rental',
+  'llc-basic-package': 'LLC Services - Basic Package',
+  'llc-professional-package': 'LLC Services - Professional Package',
+  'llc-premium-package': 'LLC Services - Premium Package',
+  'photo-studio-hourly': 'PhotoStudio - Hourly Booking',
+  'photo-studio-monthly-creator': 'PhotoStudio - Monthly Creator Plan',
+  'photo-studio-half-day': 'PhotoStudio - Half Day',
+  'photo-studio-full-day': 'PhotoStudio - Full Day',
+  'room-board': 'Meeting Rooms - Board Room',
+  'room-conference': 'Meeting Rooms - Conference Room',
+  'room-collaboration': 'Meeting Rooms - Collaboration Room',
+  'room-huddle': 'Meeting Rooms - Huddle room',
+  'events-premium-package': 'Events Space - Premium Event Package',
+  'events-professional-package': 'Events Space - Professional Package',
+  'events-community-package': 'Events Space - Community Package',
+  'workshops-community-hourly': 'Workshops - Community Workshop (Entry Tier)',
+  'workshops-community-half-day': 'Workshops - Community Workshop (Entry Tier)',
+  'workshops-community-full-day': 'Workshops - Community Workshop (Entry Tier)',
+  'workshops-professional-hourly': 'Workshops - Professional Workshop (Most Popular)',
+  'workshops-professional-half-day': 'Workshops - Professional Workshop (Most Popular)',
+  'workshops-professional-full-day': 'Workshops - Professional Workshop (Most Popular)',
+  'workshops-signature-hourly': 'Workshops - Signature Workshop Event',
+  'workshops-signature-half-day': 'Workshops - Signature Workshop Event',
+  'workshops-signature-full-day': 'Workshops - Signature Workshop Event',
+  'webinars-virtual-half-day': 'Webinars - Virtual Webinar (Remote Only)',
+  'webinars-hybrid-half-day': 'Webinars - Hybrid Webinar (In-Person + Online)',
+  'webinars-hybrid-full-day': 'Webinars - Hybrid Webinar (In-Person + Online)',
+  'webinars-studio-half-day': 'Webinars - Studio Webinar Production (Premium)',
+  'webinars-studio-full-day': 'Webinars - Studio Webinar Production (Premium)',
+  'membership-community-monthly': 'Memberships - Community Membership',
+  'membership-community-yearly': 'Memberships - Community Membership',
+  'membership-professional-monthly': 'Memberships - Professional Membership',
+  'membership-professional-yearly': 'Memberships - Professional Membership',
+  'membership-founder-pro-monthly': 'Memberships - Founder Pro Membership',
+  'membership-founder-pro-yearly': 'Memberships - Founder Pro Membership',
+};
+const SERVICE_SHEET_PREFIX: Record<string, string> = {'coworking': 'Coworking', 'podcast-studio': 'Podcast Studio', 'dedicated': 'Dedicated Desk', 'virtual-office': 'Virtual Office', 'business-address': 'Business Address', 'virtual-mailbox': 'Mailbox Rental', 'llc-setup': 'LLC Services', 'photo-studio': 'PhotoStudio', 'meeting-rooms': 'Meeting Rooms', 'events': 'Events Space', 'workshops': 'Workshops', 'webinars': 'Webinars', 'memberships': 'Memberships'};
+/** Exact sheet name for a package; unknown packages become "<Service> - <Package name>". */
+export function packageSheetName(slug: string | null | undefined, serviceType?: string | null, name?: string | null): string {
+  if (slug && PACKAGE_SHEET_NAMES[slug]) return PACKAGE_SHEET_NAMES[slug];
+  const clean = String(name || '').replace(/\s+[—–-]\s+.*$/, '').trim();
+  const prefix = serviceType ? SERVICE_SHEET_PREFIX[serviceType] : '';
+  return prefix && clean && clean !== prefix ? prefix + ' - ' + clean : clean || prefix || '';
+}
+Object.assign(CRM_FIELD_INFO, {
+  subscription_type: 'Package name exactly as in the Packages sheet (subscription_type column), e.g. Coworking - Gold',
+  subscription_types: 'Every package in the order, as Packages-sheet names',
 });

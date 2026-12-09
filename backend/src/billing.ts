@@ -570,7 +570,7 @@ export class BillingService {
       await this.record({orderId: order.id, customerId: customer.id, actorType: 'SYSTEM', action: 'ORDER_PAID', fromState: 'PENDING', toState: 'PAID', data: {reason: 'zero total from server pricing'}});
       await this.financeNotification({event: 'order_paid', orderId: order.id, amount: paid.dueNowAmount, currency: paid.currency, status: 'paid'}, 'finance:order:' + order.id + ':paid').catch(() => console.error('[finance] paid order notification could not be queued'));
       await this.lifecycle?.onOrderPaid(order.id).catch(() => undefined);
-      await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, stripe_reference: ''};});
+      await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, ...(await this.accessFields(order.id)), stripe_reference: ''};});
       await emitBookingConfirmed(this.db, order.id);
       await bestEffortNotification(this.notifications?.paidBookingConfirmed(paid, 'none'));
       return {orderId: paid.id, status: 'paid' as const, checkoutUrl: null, receiptProof, summary: this.orderSummary(paid)};
@@ -863,6 +863,8 @@ export class BillingService {
         data: {accessStatus: access, cancelAtPeriodEnd: saved.cancelAtPeriodEnd},
       });
     }
+    /* Access status moved (Stripe state change: active, past_due, unpaid, paused, canceled…). */
+    if (existing && saved && existing.accessStatus !== saved.accessStatus) await this.emitAccessChange(saved.id, existing.accessStatus, saved.accessStatus);
     /* Auto-renew switched off or back on (customer, team or Stripe dashboard). Every path goes through
        here; the dedupe key (state + period) makes the API call and the Stripe webhook send it once. */
     if (existing && saved && existing.cancelAtPeriodEnd !== saved.cancelAtPeriodEnd && sub.status !== 'canceled') {
@@ -1087,10 +1089,34 @@ export class BillingService {
   }
 
   /** Suspend access for subscriptions whose grace period has expired. */
+  /**
+   * CRM webhook subscription.access_changed: once per real change (old → new), with the reason.
+   * The dedupe key (subscription, transition, period) lets the API path and the Stripe webhook both
+   * call this for the same change and still send it only once. Never throws.
+   */
+  async emitAccessChange(subscriptionId: string, from: string | null | undefined, to: string | null | undefined, reason?: string) {
+    if (!from || !to || from === to) return;
+    try {
+      const sub = await this.db.subscription.findUnique({where: {id: subscriptionId}, select: {stripeStatus: true, currentPeriodEnd: true, graceEndsAt: true, latestInvoiceUrl: true}});
+      const why = reason ?? (to === 'ACTIVE' ? (from === 'PENDING' ? 'first_payment' : 'payment_received') : to === 'PAST_DUE' ? 'payment_failed' : to === 'SUSPENDED' ? (sub?.stripeStatus === 'paused' ? 'paused' : sub?.stripeStatus === 'unpaid' ? 'unpaid' : 'grace_period_ended') : to === 'ENDED' ? 'subscription_ended' : 'stripe_update');
+      await emitCrmWebhook(this.db, 'subscription.access_changed', 'access:' + subscriptionId + ':' + from + '>' + to + ':' + (sub?.currentPeriodEnd?.toISOString().slice(0, 10) ?? ''), async () => {
+        const p = await subscriptionPayload(this.db, subscriptionId);
+        return p && {...p, access_status: to, access_from: from, access_to: to, access_reason: why, has_access: to === 'ACTIVE' || to === 'PAST_DUE', grace_ends_at: sub?.graceEndsAt?.toISOString() ?? '', paid_until: sub?.currentPeriodEnd?.toISOString() ?? '', latest_invoice_url: sub?.latestInvoiceUrl ?? ''};
+      });
+    } catch { console.error('[billing] access webhook could not be queued'); }
+  }
+
+  /** Access fields for Payment Received: the subscription this order created, if any. */
+  async accessFields(orderId: string): Promise<Record<string, string | boolean>> {
+    const sub = await this.db.subscription.findFirst({where: {orderId}, orderBy: {createdAt: 'desc'}, select: {id: true, accessStatus: true, currentPeriodEnd: true}}).catch(() => null);
+    return sub ? {subscription_id: sub.id, access_status: sub.accessStatus, has_access: sub.accessStatus === 'ACTIVE' || sub.accessStatus === 'PAST_DUE', paid_until: sub.currentPeriodEnd?.toISOString() ?? ''} : {subscription_id: '', access_status: '', has_access: '', paid_until: ''};
+  }
+
   async applyGracePolicy(now = new Date()) {
     const overdue = await this.db.subscription.findMany({where: {accessStatus: 'PAST_DUE', graceEndsAt: {lte: now}}});
     for (const sub of overdue) {
       await this.db.subscription.update({where: {id: sub.id}, data: {accessStatus: 'SUSPENDED'}});
+      await this.emitAccessChange(sub.id, 'PAST_DUE', 'SUSPENDED', 'grace_period_ended');
       await this.record({subscriptionId: sub.id, customerId: sub.customerId, actorType: 'SYSTEM', action: 'ACCESS_SUSPENDED', fromState: 'PAST_DUE', toState: 'SUSPENDED', reason: 'Grace period expired after a failed payment', data: {stripeStatus: sub.stripeStatus}});
     }
     return overdue.length;
@@ -1382,7 +1408,7 @@ export class BillingWebhookService {
        replayed or duplicated event provisions nothing twice. A failure here must not
        fail the payment record, so setup stays a separate recoverable state. */
     await this.lifecycle?.onOrderPaid(order.id).catch(() => console.error('[billing] account provisioning deferred for order ' + order.id));
-    await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, stripe_reference: session.id};});
+    await emitCrmWebhook(this.db, 'payment.succeeded', 'order:' + order.id, async () => {const p = await orderPayload(this.db, order.id); return p && {...p, ...(await this.billing.accessFields(order.id)), stripe_reference: session.id};});
     await emitBookingConfirmed(this.db, order.id);
   }
 
@@ -1464,7 +1490,9 @@ export class BillingWebhookService {
     if (!saved) return;
     // The first upsert can run before the local subscription exists.
     await this.billing.upsertInvoice({...invoice, status: invoice.status ?? 'paid'} as Stripe.Invoice);
-    await this.db.subscription.update({where: {id: saved.id}, data: {paymentFailedAt: null, graceEndsAt: null, latestInvoiceId: invoice.id ?? null, latestInvoiceUrl: invoice.hosted_invoice_url ?? null, accessStatus: accessStatusFor(fresh.status, {graceEndsAt: null})}});
+    const accessBefore = saved.accessStatus, accessAfter = accessStatusFor(fresh.status, {graceEndsAt: null});
+    await this.db.subscription.update({where: {id: saved.id}, data: {paymentFailedAt: null, graceEndsAt: null, latestInvoiceId: invoice.id ?? null, latestInvoiceUrl: invoice.hosted_invoice_url ?? null, accessStatus: accessAfter}});
+    await this.billing.emitAccessChange(saved.id, accessBefore, accessAfter, 'payment_received');
     /* A proration invoice for a plan change is not a new period: the upgrade path grants only the difference. */
     if ((invoice as {billing_reason?: string | null}).billing_reason !== 'subscription_update') await this.billing.grantEntitlements(saved.id, String(invoice.id ?? saved.currentPeriodStart?.toISOString() ?? ''));
     await this.billing.record({subscriptionId: saved.id, customerId: saved.customerId, actorType: 'STRIPE', action: 'INVOICE_PAID', toState: fresh.status, stripeRef: invoice.id ?? null, data: {amountPaid: invoice.amount_paid, periodEnd: saved.currentPeriodEnd?.toISOString() ?? null}});
@@ -1488,10 +1516,13 @@ export class BillingWebhookService {
     const grace = local.graceEndsAt ?? graceEndsAt(failedAt, DEFAULT_GRACE_DAYS);
     const fresh = (await this.billing['stripe']().subscriptions.retrieve(subscriptionId)) as Stripe.Subscription;
     await this.billing.syncSubscription(fresh);
+    const accessBefore = (await this.db.subscription.findUnique({where: {id: local.id}, select: {accessStatus: true}}))?.accessStatus ?? local.accessStatus;
+    const accessAfter = accessStatusFor(fresh.status, {graceEndsAt: grace});
     await this.db.subscription.update({
       where: {id: local.id},
-      data: {paymentFailedAt: failedAt, graceEndsAt: grace, stripeStatus: fresh.status, accessStatus: accessStatusFor(fresh.status, {graceEndsAt: grace}), latestInvoiceId: invoice.id ?? null, latestInvoiceUrl: invoice.hosted_invoice_url ?? null},
+      data: {paymentFailedAt: failedAt, graceEndsAt: grace, stripeStatus: fresh.status, accessStatus: accessAfter, latestInvoiceId: invoice.id ?? null, latestInvoiceUrl: invoice.hosted_invoice_url ?? null},
     });
+    await this.billing.emitAccessChange(local.id, accessBefore, accessAfter, accessAfter === 'PAST_DUE' ? 'payment_failed' : undefined);
     await this.billing.record({subscriptionId: local.id, customerId: local.customerId, actorType: 'STRIPE', action: 'INVOICE_PAYMENT_FAILED', fromState: local.stripeStatus, toState: fresh.status, stripeRef: invoice.id ?? null, data: {graceEndsAt: grace.toISOString()}});
     /* One notice per failed invoice, however many times Stripe retries or redelivers. */
     await bestEffortNotification(this.notifications?.paymentFailed(local.customerId, 'invoice-payment-failed:' + (invoice.id ?? local.id)));
